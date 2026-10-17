@@ -158,8 +158,9 @@ export function ToolsView({
   async function openTool(tool) {
     const isAdmin = Boolean(entitlements?.isAdmin);
     const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator";
+    const isLibre = entitlements?.isLibre || entitlements?.userType === "libre";
     const isUnlocked = Boolean(entitlements?.tools?.usedIds?.includes(tool.id));
-    if (isAdmin || isCollaborator || isUnlocked) {
+    if (isAdmin || isCollaborator || isLibre || isUnlocked) {
       setActiveTool(tool);
       return;
     }
@@ -322,6 +323,9 @@ export function ToolsView({
 }
 
 function getToolAccessBadge(tool, { currentPlan, entitlements }) {
+  if (entitlements?.isLibre || entitlements?.userType === "libre") {
+    return { className: "has-access-unlocked", icon: "✓", label: "Sybits ilimitados", title: "Puedes usar esta herramienta sin límite con tu cuenta Libre." };
+  }
   if (entitlements?.isAdmin || entitlements?.isCollaborator || entitlements?.tools?.usedIds?.includes(tool.id)) {
     return { className: "has-access-unlocked", icon: "✓", label: entitlements?.isCollaborator ? "Incluida" : "Desbloqueada", title: entitlements?.isCollaborator ? "Incluida sin costo para colaboradores" : "Disponible hasta el reinicio trimestral" };
   }

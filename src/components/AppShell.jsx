@@ -151,14 +151,15 @@ export function AppShell({ currentRoute, onNavigate, theme, onThemeChange, isAdm
 }
 
 function SybitsBalance({ balance }) {
+  const displayBalance = balance === "Ilimitados" ? balance : balance === undefined || balance === null ? "…" : Number(balance).toLocaleString("es-VE");
   const label = balance === undefined || balance === null
     ? "Cargando saldo de Sybits"
-    : `${Number(balance).toLocaleString("es-VE")} Sybits disponibles`;
+    : `${displayBalance} Sybits disponibles`;
   return <span className="plan-expiration sybits-balance" aria-label={label} title={label}>
     <img src={sybitsIconUrl} alt="" aria-hidden="true" />
     <span>
       <small>Sybits</small>
-      <strong>{balance === undefined || balance === null ? "…" : Number(balance).toLocaleString("es-VE")}</strong>
+      <strong>{displayBalance}</strong>
     </span>
   </span>;
 }

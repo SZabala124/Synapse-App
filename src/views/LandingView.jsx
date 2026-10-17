@@ -6,6 +6,7 @@ export function LandingView({
   subjectUseBalance,
   selectedSubjectCount = 0,
   isCollaborator = false,
+  isLibre = false,
   isAdmin = false,
 }) {
   const firstName = currentUser?.firstName?.trim().split(/\s+/)[0] || "";
@@ -30,7 +31,7 @@ export function LandingView({
           </div>
         </div>
 
-        <aside className={isCollaborator ? "home-balance-card is-collaborator" : "home-balance-card"}>
+        <aside className={isCollaborator || isLibre ? "home-balance-card is-collaborator" : "home-balance-card"}>
           <span className="home-balance-kicker">{isAdmin ? "Cuenta" : isCollaborator ? "Acceso incluido" : "Tu saldo"}</span>
           {isAdmin ? (
             <strong className="home-balance-title">Administración</strong>
@@ -43,11 +44,11 @@ export function LandingView({
             <>
               <div className="home-balance-stat">
                 <span className="home-balance-label"><img src={sybitsIconUrl} alt="" aria-hidden="true" />Sybits</span>
-                <strong>{sybitsBalance ?? "—"}</strong>
+                <strong>{isLibre ? "Ilimitados" : sybitsBalance ?? "—"}</strong>
               </div>
               <div className="home-balance-stat">
                 <span>Usos de seguimiento disponibles</span>
-                <strong>{subjectUseBalance ?? "—"}</strong>
+                <strong>{isLibre ? "Ilimitados" : subjectUseBalance ?? "—"}</strong>
               </div>
               <p>{selectedSubjectCount} materias configuradas para el trimestre</p>
             </>

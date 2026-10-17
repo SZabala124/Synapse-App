@@ -42,6 +42,7 @@ export function PlansView({ currentUser, isAdmin = false, pendingPayment = null 
   const packageDiscounts = useQuery(api.payments.packageDiscounts, isAdmin ? "skip" : { userEmail: currentUser.email });
   const entitlements = useQuery(api.users.getEntitlements, isAdmin ? "skip" : { email: currentUser.email });
   const isCollaborator = !isAdmin && (entitlements?.isCollaborator || profile?.userType === "collaborator");
+  const isLibre = !isAdmin && (entitlements?.isLibre || profile?.userType === "libre");
   const packages = TOKEN_PACKAGES.map((item) => ({ ...item, ...PACKAGE_COPY[item.id] }));
   const sybitsBalance = entitlements?.sybitsBalance ?? currentUser.sybitsBalance;
   const subjectUseBalance = entitlements?.subjectUseBalance ?? currentUser.subjectUseBalance;
@@ -67,10 +68,10 @@ export function PlansView({ currentUser, isAdmin = false, pendingPayment = null 
           {isAdmin ? <strong>Admin</strong> : (
             <div className="plans-sybits-total">
               <img src={sybitsIconUrl} alt="" aria-hidden="true" />
-              <strong>{sybitsBalance ?? "…"} Sybits</strong>
+              <strong>{isLibre ? "Ilimitados" : sybitsBalance ?? "…"} Sybits</strong>
             </div>
           )}
-          {!isAdmin && <small>{subjectUseBalance ?? "…"} usos de seguimiento de materias</small>}
+          {!isAdmin && <small>{isLibre ? "Usos de seguimiento ilimitados" : `${subjectUseBalance ?? "…"} usos de seguimiento de materias`}</small>}
           {pendingPayment && <small>Pago pendiente de verificación</small>}</>}
         </div>
       </div>

@@ -243,7 +243,7 @@ function ProfessorCard({ professor, rank, onOpen, onEdit, onToggleActive }) {
       {rank && <span className={`professor-rank${rank <= 3 ? ` is-top-${rank}` : ""}`} aria-label={`Posición ${rank}`}>#{rank}</span>}
       <span className="professor-card-main"><strong>{professor.name}</strong><small>{professorCourseLabels(professor).join(" · ")}</small></span>
       <span className="professor-score"><span className={`professor-score-line${totalScore !== null ? ` is-${professorRating(totalScore).level}` : ""}`}>{totalScore !== null && <ProfessorRatingBadge score={totalScore} />}<strong>{totalScore !== null ? totalScore.toFixed(1) : "—"}<small>/{overallMax(professor)}</small></strong></span><span>{professor.ratingCount ? `${professor.ratingCount} encuesta${professor.ratingCount === 1 ? "" : "s"}` : "Sin evaluaciones"}</span></span>
-      <span className="professor-mini-ratings">{CATEGORIES.map(([key, label]) => <span key={key} title={label}><small><span className="professor-mini-label-compact">{shortCategory(label)}</span><span className="professor-mini-label-full">{label}</span></small><strong>{categoryCount(professor, key) ? average(professor, key).toFixed(1) : "—"}<i>/5</i></strong></span>)}</span>
+      <span className="professor-mini-ratings">{CATEGORIES.map(([key, label]) => <span key={key}><small>{label}</small><strong>{categoryCount(professor, key) ? average(professor, key).toFixed(1) : "—"}<i>/5</i></strong></span>)}</span>
     </button>
     {onEdit && <div className="professor-card-admin"><button className="small-action" type="button" onClick={onEdit}>Editar</button>{onToggleActive && <button className="small-action" type="button" onClick={onToggleActive}>{professor.active ? "Archivar" : "Reactivar"}</button>}</div>}
   </article>;
@@ -359,13 +359,13 @@ function StarRating({ value, onChange, label }) {
 
 function professorRating(score) {
   if (score < 1) return null;
-  return score < 11
+  return score < 21
     ? { level: "terrible", label: "Profesor(a) que debe mejorar" }
-    : score < 20
+    : score < 28
       ? { level: "bad", label: "Profesor(a) que puede mejorar" }
-      : score < 31
+      : score < 33
         ? { level: "average", label: "Buen(a) profesor(a)" }
-        : score < 36
+        : score < 37
           ? { level: "good", label: "Muy buen(a) profesor(a)" }
           : { level: "excellent", label: "Excelente profesor(a)" };
 }
@@ -466,6 +466,3 @@ function overallMax(professor) {
   return CATEGORIES.reduce((total, [key]) => total + (categoryCount(professor, key) ? 5 : 0), 0);
 }
 
-function shortCategory(label) {
-  return label.replace(/[¿?]/g, "").split(" ").slice(0, 2).join(" ");
-}

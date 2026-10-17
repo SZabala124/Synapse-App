@@ -365,6 +365,7 @@ function buildSubjectSelectionItems(selection) {
 function formatUserPlan(profile) {
   if (profile?.userType === "admin") return "Admin";
   if (profile?.userType === "collaborator") return "Colaborador";
+  if (profile?.userType === "libre") return "Libre";
   if (profile?.userType === "blocked") return "Bloqueado";
   return "Estudiante";
 }

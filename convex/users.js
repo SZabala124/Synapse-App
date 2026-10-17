@@ -9,6 +9,7 @@ import { syncQuarterSubjectSelection } from "./quarterScheduleSync";
 
 const USER_TYPES = {
   user: "user",
+  libre: "libre",
   admin: "admin",
   collaborator: "collaborator",
   blocked: "blocked",
@@ -169,6 +170,7 @@ export const getSubjectSelection = query({
       subjectUseBalance: typeof user?.subjectUseBalance === "number"
         ? user.subjectUseBalance
         : initialSubjectUsesPatch(plan, userType).subjectUseBalance,
+      isLibre: userType === USER_TYPES.libre,
       periodStart: expired ? null : user?.subjectSelectionPeriodStart ?? null,
       periodEnd: expired ? null : user?.subjectSelectionPeriodEnd ?? null,
       editsRemaining,
@@ -435,7 +437,7 @@ export const previewMaterialAccess = query({
     if (!document) return { allowed: false, reason: "Este material ya no esta disponible." };
     const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
     const userType = resolveUserType(user, email);
-    if (term?.processing && userType !== USER_TYPES.admin && userType !== USER_TYPES.collaborator) {
+    if (term?.processing && userType !== USER_TYPES.admin && userType !== USER_TYPES.collaborator && userType !== USER_TYPES.libre) {
       return { allowed: false, reason: "Se está reiniciando el trimestre. Intenta abrir el material en unos segundos." };
     }
     return materialAccessState(user, email, document, await resolveActivePlan(ctx, user, email));
@@ -458,7 +460,7 @@ export const consumeMaterialAccess = mutation({
     const userType = resolveUserType(user, email);
     const isAdminUser = userType === USER_TYPES.admin;
     const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
-    if (!isAdminUser && userType !== USER_TYPES.collaborator && term?.processing) {
+    if (!isAdminUser && userType !== USER_TYPES.collaborator && userType !== USER_TYPES.libre && term?.processing) {
       throw new Error("Se está reiniciando el trimestre. Intenta abrir el material en unos segundos.");
     }
     if (!preview.allowed) throw new Error(preview.reason ?? "No puedes abrir este material con tu plan actual.");
@@ -467,7 +469,8 @@ export const consumeMaterialAccess = mutation({
     const now = Date.now();
     const usage = resolveMaterialUsage(user, activePlan, now);
     const nextUses = uniqueStrings([...usage.uses, String(args.documentId)]);
-    const balance = Math.max(0, Number(user?.sybitsBalance ?? 0) - PRO_MATERIAL_SYBITS_COST);
+    const isLibre = userType === USER_TYPES.libre;
+    const balance = isLibre ? Number(user?.sybitsBalance ?? 0) : Math.max(0, Number(user?.sybitsBalance ?? 0) - PRO_MATERIAL_SYBITS_COST);
     const patch = {
       email,
       sybitsBalance: balance,
@@ -498,13 +501,15 @@ export const previewToolAccess = query({
     const userType = resolveUserType(user, email);
     const isAdminUser = userType === USER_TYPES.admin;
     const isCollaborator = userType === USER_TYPES.collaborator;
+    const isLibre = userType === USER_TYPES.libre;
     const activePlan = await resolveActivePlan(ctx, user, email);
     const initialBalance = activePlan === "excellence" ? 600 : activePlan === "pro" ? 180 : 15;
     const balance = Math.max(0, Math.floor(Number(user?.sybitsBalance ?? initialBalance)));
     const unlocked = usage.uses.includes(args.toolId);
     return {
-      allowed: isAdminUser || isCollaborator || unlocked || balance >= TOOL_SYBITS_COST,
-      unlocked: isAdminUser || isCollaborator || unlocked,
+      allowed: isAdminUser || isCollaborator || isLibre || unlocked || balance >= TOOL_SYBITS_COST,
+      unlocked: isAdminUser || isCollaborator || isLibre || unlocked,
+      isLibre,
       cost: TOOL_SYBITS_COST,
       balance,
       resetAt: term?.resetAt ?? usage.periodEnd,
@@ -538,7 +543,7 @@ export const consumeToolAccess = mutation({
     const endAt = term.resetAt;
     const patch = {
       email,
-      sybitsBalance: balance - TOOL_SYBITS_COST,
+      sybitsBalance: userType === USER_TYPES.libre ? balance : balance - TOOL_SYBITS_COST,
       sybitsInitializedAt: user?.sybitsInitializedAt ?? now,
       sybitsGrantPlan: user?.sybitsGrantPlan ?? activePlan,
       toolUsePeriodStart: term.startedAt,
@@ -550,7 +555,7 @@ export const consumeToolAccess = mutation({
     } else {
       await ctx.db.insert("users", { ...patch, userType: USER_TYPES.user, plan: PLANS.free });
     }
-    return { allowed: true, unlocked: true, alreadyUnlocked: false, cost: TOOL_SYBITS_COST, balance: balance - TOOL_SYBITS_COST, resetAt: endAt };
+    return { allowed: true, unlocked: true, alreadyUnlocked: false, cost: TOOL_SYBITS_COST, balance: userType === USER_TYPES.libre ? balance : balance - TOOL_SYBITS_COST, isLibre: userType === USER_TYPES.libre, resetAt: endAt };
   },
 });
 
@@ -558,7 +563,7 @@ export const setUserType = mutation({
   args: {
     adminEmail: v.string(),
     targetEmail: v.string(),
-    userType: v.union(v.literal("user"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked")),
+    userType: v.union(v.literal("user"), v.literal("libre"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked")),
   },
   handler: async (ctx, args) => {
     await assertAdmin(ctx, args.adminEmail);
@@ -905,6 +910,7 @@ export async function resolveActivePlan(ctx, user, email, now = Date.now()) {
 
 function initialSybitsPatch(plan, userType) {
   if (userType === USER_TYPES.admin) return { sybitsBalance: 0, sybitsGrantPlan: "admin" };
+  if (userType === USER_TYPES.libre) return { sybitsBalance: 0, sybitsGrantPlan: PLANS.free };
   const grantByPlan = {
     [PLANS.free]: 15,
     [PLANS.pro]: 180,
@@ -920,6 +926,7 @@ function initialSubjectUsesPatch(plan, userType) {
   if (userType === USER_TYPES.admin) {
     return { subjectUseBalance: 0, subjectUsesGrantPlan: "admin" };
   }
+  if (userType === USER_TYPES.libre) return { subjectUseBalance: 0, subjectUsesGrantPlan: PLANS.free };
   const grantByPlan = {
     [PLANS.free]: 2,
     [PLANS.pro]: 7,
@@ -967,6 +974,7 @@ function buildEntitlements(user, email, activePlan = resolvePlan(user), term = n
   const toolUsage = resolveToolUsage(user, term, now);
   const isAdminUser = userType === USER_TYPES.admin;
   const isCollaborator = userType === USER_TYPES.collaborator;
+  const isLibre = userType === USER_TYPES.libre;
 
   return {
     email,
@@ -974,6 +982,7 @@ function buildEntitlements(user, email, activePlan = resolvePlan(user), term = n
     plan,
     isAdmin: isAdminUser,
     isCollaborator,
+    isLibre,
     sybitsBalance: typeof user?.sybitsBalance === "number" ? user.sybitsBalance : null,
     subjectUseBalance: typeof user?.subjectUseBalance === "number" ? user.subjectUseBalance : null,
     subjectLimit: isAdminUser ? null : SUBJECT_SELECTION_LIMIT,
@@ -1047,6 +1056,20 @@ function materialAccessState(user, email, document, activePlan) {
   }
 
   const balance = entitlement.sybitsBalance ?? 0;
+  if (entitlement.isLibre) {
+    return {
+      allowed: true,
+      requiresConfirmation: true,
+      consumesQuota: true,
+      plan: entitlement.plan,
+      balance,
+      balanceAfterUse: balance,
+      cost: PRO_MATERIAL_SYBITS_COST,
+      resetAt: entitlement.proMaterials.resetAt,
+      isLibre: true,
+      message: `Este material Pro cuesta ${PRO_MATERIAL_SYBITS_COST} Sybits. Tu cuenta Libre tiene Sybits ilimitados y no se descontará saldo.`,
+    };
+  }
   if (balance < PRO_MATERIAL_SYBITS_COST) {
     return {
       allowed: false,

@@ -319,6 +319,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
   }), [currentUser, entitlements?.plan, entitlements?.subjectUseBalance, entitlements?.userType, subjectSelection?.plan, subjectSelection?.selectedSubjectCodes, subjectSelection?.subjectUseBalance, subjectSelection?.userType]);
   const isAdminForMaterialAccess = subjectSelection?.userType === "admin" || ADMIN_EMAIL_FALLBACKS.includes(currentUser.email.toLowerCase());
   const isCollaborator = !isAdminForMaterialAccess && currentUserWithSubjectSelection.userType === "collaborator";
+  const isLibre = !isAdminForMaterialAccess && currentUserWithSubjectSelection.userType === "libre";
   const canSeeAllCareerSubjects = isAdminForMaterialAccess;
   const pendingAdminPaymentCount = useQuery(api.payments.pendingCount, convexEnabled && isAdminForMaterialAccess ? { adminEmail: currentUser.email } : "skip");
   const isBlockedUser = convexEnabled && (subjectSelection?.userType === "blocked" || entitlements?.userType === "blocked");
@@ -487,16 +488,17 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
         isAdmin={isAdminForMaterialAccess}
         pendingPaymentCount={pendingAdminPaymentCount ?? 0}
         showSybitsBalance={showSybitsBalance}
-        sybitsBalance={entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
+        sybitsBalance={isLibre ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
       />
       <main id="view-root" className="view-root is-mounted" tabIndex="-1">
         {currentRoute === "landing" && (
           <LandingView
             currentUser={currentUserWithSubjectSelection}
-            sybitsBalance={entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
-            subjectUseBalance={entitlements?.subjectUseBalance ?? currentUserWithSubjectSelection.subjectUseBalance}
+            sybitsBalance={isLibre ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
+            subjectUseBalance={isLibre ? "Ilimitados" : entitlements?.subjectUseBalance ?? currentUserWithSubjectSelection.subjectUseBalance}
             selectedSubjectCount={currentUserWithSubjectSelection.selectedSubjectCodes.length}
             isCollaborator={isCollaborator}
+            isLibre={isLibre}
             isAdmin={isAdminForMaterialAccess}
           />
         )}
@@ -678,6 +680,7 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
 
   const limit = selectionState.limit ?? 8;
   const subjectUseBalance = Math.max(0, selectionState.subjectUseBalance ?? 0);
+  const isLibre = selectionState.isLibre || selectionState.userType === "libre";
   const availableSubjects = selectionState.availableSubjects ?? [];
   const selectedSet = new Set(selectedCodes);
   const visibleSubjects = availableSubjects.filter((subject) => {
@@ -754,7 +757,7 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
           <header>
             <div>
               <h2>Materias del trimestre</h2>
-              <span>{selectedCodes.length}/{limit} seleccionadas · {subjectUseBalance} usos de seguimiento disponibles</span>
+              <span>{selectedCodes.length}/{limit} seleccionadas · {isLibre ? "usos de seguimiento ilimitados" : `${subjectUseBalance} usos de seguimiento disponibles`}</span>
             </div>
           </header>
           <form className="subject-selection-body" onSubmit={handleSubmit}>
@@ -1105,6 +1108,7 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   async function requestMaterialAccess(material) {
     const isAdmin = entitlements?.isAdmin || currentUser.userType === "admin";
     const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator" || currentUser.userType === "collaborator";
+    const isLibre = entitlements?.isLibre || entitlements?.userType === "libre" || currentUser.userType === "libre";
     const isProMaterial = String(material.level ?? "").toLowerCase() === "pro";
     if (isAdmin || isCollaborator || !isProMaterial) return { allowed: true };
 
@@ -1127,8 +1131,8 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
       allowed: false,
       needsConfirmation: true,
       title: "Desbloquear material Pro",
-      message: `${liveAccess.message} Te quedarán ${liveAccess.balanceAfterUse} Sybits. El material permanecerá desbloqueado hasta el próximo reinicio del trimestre.`,
-      confirmLabel: `Pagar ${liveAccess.cost} Sybits`,
+      message: `${liveAccess.message}${isLibre ? "" : ` Te quedarán ${liveAccess.balanceAfterUse} Sybits.`} El material permanecerá desbloqueado hasta el próximo reinicio del trimestre.`,
+      confirmLabel: isLibre ? "Desbloquear material" : `Pagar ${liveAccess.cost} Sybits`,
       onConfirm: async () => {
         await consumeMaterialAccess({ email: currentUser.email, documentId: material._id });
       },
@@ -1138,6 +1142,7 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   function getMaterialAccessBadge(material) {
     const isAdmin = entitlements?.isAdmin || currentUser.userType === "admin";
     const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator" || currentUser.userType === "collaborator";
+    const isLibre = entitlements?.isLibre || entitlements?.userType === "libre" || currentUser.userType === "libre";
     const isProMaterial = String(material.level ?? "").toLowerCase() === "pro";
     if (!isProMaterial) {
       return {
@@ -1147,11 +1152,11 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
         className: "has-access-free",
       };
     }
-    if (isAdmin || isCollaborator) {
+    if (isAdmin || isCollaborator || isLibre) {
       return {
         icon: "✓",
-        label: isAdmin ? "Desbloqueado" : "Incluido",
-        title: isAdmin ? "Material Pro disponible para el administrador." : "Material Pro incluido para colaboradores.",
+        label: isAdmin ? "Desbloqueado" : isCollaborator ? "Incluido" : "Sybits ilimitados",
+        title: isAdmin ? "Material Pro disponible para el administrador." : isCollaborator ? "Material Pro incluido para colaboradores." : "Puedes desbloquear este material con tus Sybits ilimitados.",
         className: "has-access-unlocked",
       };
     }

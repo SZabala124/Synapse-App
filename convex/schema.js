@@ -30,7 +30,7 @@ export default defineSchema({
     phone: v.optional(v.string()),
     phoneVerificationTime: v.optional(v.number()),
     isAnonymous: v.optional(v.boolean()),
-    userType: v.optional(v.union(v.literal("user"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked"))),
+    userType: v.optional(v.union(v.literal("user"), v.literal("libre"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked"))),
     plan: v.optional(v.union(v.literal("free"), v.literal("pro"), v.literal("excellence"))),
     sybitsBalance: v.optional(v.number()),
     sybitsInitializedAt: v.optional(v.number()),
@@ -81,7 +81,7 @@ export default defineSchema({
     .index("phone", ["phone"]),
   appUsers: defineTable({
     email: v.string(),
-    userType: v.union(v.literal("user"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked")),
+    userType: v.union(v.literal("user"), v.literal("libre"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked")),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_email", ["email"]),

@@ -177,7 +177,7 @@ export function UsersView({ adminEmail }) {
                   <h2>{fullName(user)}</h2>
                   <p>{user.email}</p>
                 </div>
-                <strong className="user-plan-tag">{isAdmin ? "Admin" : user.userType === "collaborator" ? "Colaborador" : isBlocked ? "Bloqueado" : "Estudiante"}</strong>
+                <strong className="user-plan-tag">{isAdmin ? "Admin" : user.userType === "collaborator" ? "Colaborador" : user.userType === "libre" ? "Libre" : isBlocked ? "Bloqueado" : "Estudiante"}</strong>
               </div>
 
               <dl className="user-admin-details">
@@ -198,6 +198,7 @@ export function UsersView({ adminEmail }) {
                     ariaLabel={`Tipo de usuario para ${user.email}`}
                     options={[
                       { value: "user", label: "Usuario" },
+                      { value: "libre", label: "Libre" },
                       { value: "collaborator", label: "Colaborador" },
                       { value: "admin", label: "Admin" },
                       { value: "blocked", label: "Bloqueado" },
@@ -514,6 +515,7 @@ function initials(user) {
 function userTypeLabel(userType) {
   if (userType === "admin") return "Admin";
   if (userType === "collaborator") return "Colaborador";
+  if (userType === "libre") return "Libre";
   if (userType === "blocked") return "Bloqueado";
   return "Usuario";
 }

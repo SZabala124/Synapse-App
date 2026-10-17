@@ -13129,8 +13129,7 @@ html[data-theme="dark"] .public-section-nav a:focus-visible {
 .professor-score-line > .professor-rating-badge.is-excellent { color: #d6ad3c; }
 .professor-mini-ratings { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .professor-mini-ratings > span { display: grid; gap: 4px; min-width: 0; padding: 8px; border-radius: 5px; background: var(--surface-warm); }
-.professor-mini-ratings small { overflow: hidden; color: var(--muted); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
-.professor-mini-label-full { display: none; }
+.professor-mini-ratings small { color: var(--muted); font-size: .68rem; line-height: 1.3; overflow-wrap: anywhere; }
 .professor-mini-ratings strong { color: var(--page-ink); font-size: .9rem; }
 .professor-card-admin { display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 12px; }
 .professor-rank { display: grid; width: max-content; min-width: 44px; height: 36px; grid-row: 1; place-items: center; padding: 0 7px; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--orange); background: var(--surface-warm); font-family: var(--display-font); font-size: .95rem; font-weight: 900; white-space: nowrap; }
@@ -13245,9 +13244,6 @@ html.professor-modal-open, body.professor-modal-open { overflow: hidden !importa
   .professor-score, .is-ranking .professor-score { grid-column: 1; grid-row: auto; justify-items: start; }
   .professor-score-line { justify-content: flex-start; flex-wrap: wrap; }
   .professor-mini-ratings, .is-ranking .professor-mini-ratings { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-column: 1 / -1; }
-  .professor-mini-ratings small { overflow: visible; line-height: 1.3; text-overflow: clip; white-space: normal; }
-  .professor-mini-label-compact { display: none; }
-  .professor-mini-label-full { display: block; overflow-wrap: anywhere; }
   .professor-overlay { align-items: end; padding: 8px; }
   .professor-modal { max-height: 92vh; padding: 16px; }
   .professor-modal-header p:not(.eyebrow) { overflow-wrap: anywhere; }
