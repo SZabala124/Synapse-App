@@ -4,6 +4,19 @@ export const PLAN_PRICES = {
 };
 export const PERIOD_MONTHS = { monthly: 1, bimonthly: 2, quarterly: 3 };
 
+export const TOKEN_PACKAGES = [
+  { id: "free", name: "Gratis", priceUsd: 0, sybits: 15, subjectUses: 2 },
+  { id: "basic", name: "Basic", priceUsd: 1.5, sybits: 60, subjectUses: 4 },
+  { id: "pro", name: "Pro", priceUsd: 3, sybits: 180, subjectUses: 7 },
+  { id: "premium", name: "Premium", priceUsd: 5, sybits: 375, subjectUses: 15 },
+  { id: "excellence", name: "Excellence", priceUsd: 7, sybits: 600, subjectUses: 25 },
+  { id: "master", name: "Master", priceUsd: 20, sybits: 1800, subjectUses: 50 },
+];
+
+export function tokenPackageById(id) {
+  return TOKEN_PACKAGES.find((item) => item.id === id) ?? null;
+}
+
 export function effectivePlan({ storedPlan, userType, planExpiresAt, payment }, now) {
   if (userType === "admin") return storedPlan;
   if (storedPlan !== "pro" && storedPlan !== "excellence") return "free";

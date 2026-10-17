@@ -2,165 +2,148 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
+import { TOKEN_PACKAGES } from "../../convex/paymentPricing";
 import { matchesFuzzySearch } from "../utils/fuzzySearch";
+import sybitsIconUrl from "../../Sybits.svg";
 
 const PAYMENT_TARGET = {
   nationalId: "31460195",
   phone: "04242327486",
   displayPhone: "0424-2327486",
-  bank: "Mercantil (0105)",
+  bank: "Provincial (0108)",
 };
 
-const plans = [
-  {
-    id: "free",
-    name: "Gratis",
-    monthly: 0,
-    bimonthly: 0,
-    quarterly: 0,
+const PACKAGE_COPY = {
+  free: {
+    badge: "Saldo inicial",
+  },
+  basic: {
     badge: "Para empezar",
-    description: "Acceso controlado para probar Synapse sin pagar.",
-    features: [
-      "Materiales gratis ilimitados",
-      "3 materiales Pro al mes",
-      "Hasta 7 materias seleccionadas por trimestre",
-      "Horario semanal gratis para todas tus materias",
-      "Seguimiento de evaluaciones para 3 materias por trimestre",
-      "Sin acceso a herramientas",
-    ],
   },
-  {
-    id: "pro",
-    name: "Pro",
-    monthly: 3,
-    bimonthly: 5,
-    quarterly: 7,
-    badge: "Trimestral: ahorra 22,22 %",
-    description: "Para estudiar con materiales Pro sin fricción.",
-    features: [
-      "Materiales gratis y Pro sin límites",
-      "Todas las materias de tu carrera",
-      "Seguimiento de evaluaciones y simulaciones para todo el trimestre",
-      "Horario semanal de clases de lunes a viernes",
-      "Lista completa de herramientas de tu carrera",
-      "3 herramientas al mes",
-    ],
-    highlighted: true,
+  pro: {
+    badge: "Más elegido",
   },
-  {
-    id: "excellence",
-    name: "Excellence",
-    monthly: 4,
-    bimonthly: 6.5,
-    quarterly: 9,
-    badge: "Trimestral: ahorra 25 %",
-    description: "Todo Synapse desbloqueado para estudiar a fondo.",
-    features: [
-      "Todo lo incluido en Pro",
-      "Seguimiento y simulaciones de todas tus materias del trimestre",
-      "Herramientas ilimitadas de tu carrera",
-      "Sin límites mensuales de uso académico",
-      "Ideal para parciales, guías y práctica intensiva",
-    ],
+  premium: {
+    badge: "Más saldo para estudiar",
   },
-];
+  excellence: {
+    badge: "Para uso frecuente",
+  },
+  master: {
+    badge: "Mayor saldo",
+  },
+};
 
-export function PlansView({ currentUser, currentPlan = "free", isAdmin = false, pendingPayment = null }) {
+export function PlansView({ currentUser, isAdmin = false, pendingPayment = null }) {
+  const [detailsPlan, setDetailsPlan] = useState(null);
   const [paymentDraft, setPaymentDraft] = useState(null);
   const [discountNoticeDraft, setDiscountNoticeDraft] = useState(null);
-  const normalizedPlan = isAdmin ? "admin" : currentPlan;
   const profile = useQuery(api.users.getProfile, isAdmin ? "skip" : { email: currentUser.email });
-  const availableDiscountPercent = Math.max(0, Number(profile?.nextPaymentDiscountPercent) || 0);
-  const billingOptions = useQuery(api.payments.billingOptions, isAdmin ? "skip" : { userEmail: currentUser.email });
+  const packageDiscounts = useQuery(api.payments.packageDiscounts, isAdmin ? "skip" : { userEmail: currentUser.email });
+  const entitlements = useQuery(api.users.getEntitlements, isAdmin ? "skip" : { email: currentUser.email });
+  const isCollaborator = !isAdmin && (entitlements?.isCollaborator || profile?.userType === "collaborator");
+  const packages = TOKEN_PACKAGES.map((item) => ({ ...item, ...PACKAGE_COPY[item.id] }));
+  const sybitsBalance = entitlements?.sybitsBalance ?? currentUser.sybitsBalance;
+  const subjectUseBalance = entitlements?.subjectUseBalance ?? currentUser.subjectUseBalance;
 
-  function openPayment(optionDraft) {
+  function openPayment(packageDraft) {
+    const availableDiscountPercent = discountForPackage(packageDiscounts, packageDraft.package.id);
     if (availableDiscountPercent > 0) {
-      setDiscountNoticeDraft(optionDraft);
+      setDiscountNoticeDraft(packageDraft);
       return;
     }
-    setPaymentDraft(optionDraft);
+    setPaymentDraft(packageDraft);
   }
 
   return (
     <section className="workspace plans-workspace">
       <div className="workspace-header plans-header">
         <div className="materials-heading-copy">
-          <p className="eyebrow">Planes Synapse</p>
-          <h1>Escoge cómo quieres estudiar</h1>
-          <p>Completa el pago móvil y un administrador verificará la transferencia para activar tu plan.</p>
+          <p className="eyebrow">Paquetes Synapse</p>
+          <h1>Elige tu paquete de Sybits</h1>
         </div>
         <div className="plans-current-card">
-          <span>Plan actual</span>
-          <strong>{isAdmin ? "Admin" : planLabel(currentPlan)}</strong>
-          {pendingPayment && <small>Pago pendiente de verificación</small>}
+          {isCollaborator ? <><span>Tipo de usuario</span><strong>Colaborador</strong></> : <><span>Tu saldo</span>
+          {isAdmin ? <strong>Admin</strong> : (
+            <div className="plans-sybits-total">
+              <img src={sybitsIconUrl} alt="" aria-hidden="true" />
+              <strong>{sybitsBalance ?? "…"} Sybits</strong>
+            </div>
+          )}
+          {!isAdmin && <small>{subjectUseBalance ?? "…"} usos de seguimiento de materias</small>}
+          {pendingPayment && <small>Pago pendiente de verificación</small>}</>}
         </div>
       </div>
 
-      <section className="plans-grid" aria-label="Planes disponibles">
-        {plans.map((plan) => (
-          <article className={plan.highlighted ? "plan-card is-highlighted" : "plan-card"} key={plan.id}>
+      {isCollaborator ? (
+        <section className="plans-collaborator-notice" aria-live="polite">
+          <p className="eyebrow">Acceso incluido</p>
+          <h2>Como colaborador, no necesitas comprar Sybits</h2>
+          <p>Puedes consultar los materiales Pro y usar las herramientas sin costo.</p>
+        </section>
+      ) : <section className="plans-grid" aria-label="Planes disponibles">
+        {packages.map((plan) => (
+          <article className={plan.id === "pro" ? "plan-card is-highlighted" : "plan-card"} key={plan.id}>
             <div className="plan-card-head">
               <span className="format-pill">{plan.badge}</span>
               <h2>{plan.name}</h2>
-              <p>{plan.description}</p>
             </div>
-            <div className="plan-price-row">
+            <div className="plan-price-row package-price-row">
               <div>
-                <span>Mensual</span>
-                <strong>{formatUsd(plan.monthly)}</strong>
-                <small>/ mes</small>
+                <span>Pago único</span>
+                <strong>{formatUsd(plan.priceUsd)}</strong>
               </div>
               <div>
-                <span>Bimensual</span>
-                <strong>{formatUsd(plan.bimonthly)}</strong>
-                <small>/ 2 meses</small>
+                <span>Sybits</span>
+                <strong>{plan.sybits.toLocaleString("es-VE")}</strong>
               </div>
               <div>
-                <span>Trimestral</span>
-                <strong>{formatUsd(plan.quarterly)}</strong>
-                <small>/ 3 meses</small>
+                <span>Seguimiento de materias</span>
+                <strong>{plan.subjectUses}</strong>
               </div>
             </div>
-            <ul className="plan-feature-list">
-              {plan.features.map((feature) => <li key={feature}>{feature}</li>)}
-            </ul>
             <div className="plan-payment-actions">
               <div className="plan-action-group">
-                {plan.id === "free" ? (
-                  <button className="primary-action plan-action" type="button" disabled>
-                    {normalizedPlan === plan.id ? "Plan activo" : "Incluido"}
-                  </button>
-                ) : (
-                  ["monthly", "bimonthly", "quarterly"].map((period) => {
-                    const option = billingOptions?.[plan.id]?.[period];
-                    return <button key={period} className={period === "quarterly" ? "primary-action plan-pay-action" : period === "bimonthly" ? "secondary-action bimonthly-action plan-pay-action" : "secondary-action plan-pay-action"}
-                      type="button" disabled={isAdmin || Boolean(pendingPayment) || !option}
-                      onClick={() => openPayment({ plan, billingPeriod: period, ...option })}>
-                      {option?.basePaymentId
-                        ? plan.id !== normalizedPlan
-                          ? `Subir a ${plan.name} ${periodLabel(period)} · ${formatUsd(option.amountUsd)}`
-                          : `Ampliar a ${periodLabel(period)} · ${formatUsd(option.amountUsd)}`
-                        : `Pagar ${periodLabel(period)}`}
-                    </button>;
-                  })
-                )}
+                <button
+                  className="primary-action plan-action"
+                  type="button"
+                  onClick={() => setDetailsPlan(plan)}
+                  aria-label={`Ver detalles del paquete ${plan.name}`}
+                >
+                  Ver detalles
+                </button>
               </div>
-              {plan.id !== "free" && availableDiscountPercent > 0 && (
+              {plan.id !== "free" && discountForPackage(packageDiscounts, plan.id) > 0 && (
                 <p className="plan-discount-notice">
-                  Tienes {availableDiscountPercent}% de descuento disponible para tu próximo pago.
+                  Tienes {discountForPackage(packageDiscounts, plan.id)}% disponible para este paquete.
                 </p>
               )}
             </div>
           </article>
         ))}
-      </section>
+      </section>}
+
+      {detailsPlan && createPortal(
+        <PlanDetailsModal
+          plan={detailsPlan}
+          isAdmin={isAdmin}
+          hasPendingPayment={Boolean(pendingPayment)}
+          onClose={() => setDetailsPlan(null)}
+          onContinue={() => {
+            const selectedPlan = detailsPlan;
+            setDetailsPlan(null);
+            openPayment({ package: selectedPlan });
+          }}
+        />,
+        document.body,
+      )}
 
       {pendingPayment && (
         <section className="payment-pending-banner">
           <div>
             <p className="eyebrow">Pago pendiente</p>
-            <h2>{planLabel(pendingPayment.plan)} {periodLabel(pendingPayment.billingPeriod)}</h2>
-            <p>Tu reporte de pago móvil fue enviado. Cuando el admin lo apruebe, tu plan se activará automáticamente.</p>
+            <h2>{packageLabel(pendingPayment.packageId)} · paquete de Sybits</h2>
+            <p>Tu reporte fue enviado. Al aprobarlo, añadiremos sus Sybits y usos de seguimiento a tus saldos.</p>
           </div>
           <strong>Bs {formatBs(pendingPayment.amountBs)}</strong>
         </section>
@@ -176,7 +159,7 @@ export function PlansView({ currentUser, currentPlan = "free", isAdmin = false, 
       )}
       {discountNoticeDraft && createPortal(
         <PaymentDiscountNoticeModal
-          discountPercent={availableDiscountPercent}
+          discountPercent={discountForPackage(packageDiscounts, discountNoticeDraft.package.id)}
           draft={discountNoticeDraft}
           onClose={() => setDiscountNoticeDraft(null)}
           onContinue={() => {
@@ -190,6 +173,57 @@ export function PlansView({ currentUser, currentPlan = "free", isAdmin = false, 
   );
 }
 
+function PlanDetailsModal({ plan, isAdmin, hasPendingPayment, onClose, onContinue }) {
+  const materials = Math.floor(plan.sybits / 15);
+  const tools = Math.floor(plan.sybits / 30);
+  const isFree = plan.priceUsd === 0;
+
+  return (
+    <div
+      className="course-detail-overlay payment-mobile-overlay is-visible"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="plan-details-title"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section className="course-detail-modal plan-details-modal">
+        <header>
+          <div>
+            <p className="eyebrow">Detalles del paquete</p>
+            <h2 id="plan-details-title">Plan {plan.name}</h2>
+            <span>Pago único · {formatUsd(plan.priceUsd)}</span>
+          </div>
+          <button className="quiet-button" type="button" onClick={onClose}>Cerrar</button>
+        </header>
+        <div className="plan-details-content">
+          <div className="plan-details-stats">
+            <div><span>Sybits</span><strong>{plan.sybits.toLocaleString("es-VE")}</strong></div>
+            <div><span>Seguimiento de materias</span><strong>{plan.subjectUses} usos</strong></div>
+          </div>
+          <ul className="plan-details-list">
+            {isFree && <li>Materiales gratis disponibles</li>}
+            <li>Alcanza para {materials} materiales Pro</li>
+            <li>Alcanza para {tools} herramientas</li>
+            <li>Los Sybits y usos de seguimiento se acumulan; los Sybits no vencen.</li>
+            {isAdmin ? <li>Acceso a todos los materiales.</li> : <li>Hasta 8 materias visibles por trimestre.</li>}
+            {!isFree && <li>Compra única; un administrador verificará el pago móvil.</li>}
+          </ul>
+          <div className="payment-modal-actions">
+            <button className="secondary-action" type="button" onClick={onClose}>Volver a los planes</button>
+            {isFree ? (
+              <button className="primary-action" type="button" onClick={onClose}>Incluido</button>
+            ) : (
+              <button className="primary-action" type="button" disabled={isAdmin || hasPendingPayment} onClick={onContinue}>
+                {hasPendingPayment ? "Pago pendiente" : isAdmin ? "Solo para usuarios" : `Continuar al pago · ${formatUsd(plan.priceUsd)}`}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function PaymentDiscountNoticeModal({ discountPercent, draft, onClose, onContinue }) {
   return (
     <div className="course-detail-overlay payment-mobile-overlay is-visible" role="dialog" aria-modal="true" aria-labelledby="payment-discount-title">
@@ -198,12 +232,12 @@ function PaymentDiscountNoticeModal({ discountPercent, draft, onClose, onContinu
           <div>
             <p className="eyebrow">Descuento disponible</p>
             <h2 id="payment-discount-title">Tienes {discountPercent}% para usar</h2>
-            <span>{draft.plan.name} · {periodLabel(draft.billingPeriod)}</span>
+            <span>{draft.package.name} · {draft.package.sybits.toLocaleString("es-VE")} Sybits</span>
           </div>
           <button className="quiet-button" type="button" onClick={onClose}>Cerrar</button>
         </header>
         <div className="payment-discount-panel">
-          <p>Tu descuento acumulado se aplicará automáticamente al monto de este pago.</p>
+          <p>Este descuento se aplicará automáticamente al monto del paquete {draft.package.name}.</p>
           <small>En una compra se usa hasta 100%; cualquier porcentaje restante quedará disponible para tu próximo pago.</small>
           <div className="payment-modal-actions">
             <button className="secondary-action" type="button" onClick={onClose}>Cancelar</button>
@@ -231,13 +265,36 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [success, setSuccess] = useState(false);
-  const quote = useQuery(api.payments.paymentQuote, {
+
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const previousHtmlOverflow = html.style.overflow;
+    const previousBodyOverflow = body.style.overflow;
+    const previousBodyPadding = body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - html.clientWidth;
+
+    html.classList.add("payment-modal-open");
+    body.classList.add("payment-modal-open");
+    html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) body.style.paddingRight = `${scrollbarWidth}px`;
+
+    return () => {
+      html.classList.remove("payment-modal-open");
+      body.classList.remove("payment-modal-open");
+      html.style.overflow = previousHtmlOverflow;
+      body.style.overflow = previousBodyOverflow;
+      body.style.paddingRight = previousBodyPadding;
+    };
+  }, []);
+
+  const quote = useQuery(api.payments.packageQuote, {
     userEmail: currentUser.email,
-    plan: draft.plan.id,
-    billingPeriod: draft.billingPeriod,
+    packageId: draft.package.id,
     referralCode: form.referralCode.length === 8 ? form.referralCode : "",
   });
-  const quotedDraft = quote?.option ?? draft;
+  const quotedDraft = quote?.option ?? { amountUsd: draft.package.priceUsd };
   const referralError = form.referralCode && form.referralCode.length < 8
     ? "El código de referido debe tener 8 caracteres."
     : quote?.referralError ?? "";
@@ -282,14 +339,12 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
       await createPayment({
         userEmail: currentUser.email,
         userName: [currentUser.firstName, currentUser.lastName].filter(Boolean).join(" "),
-        plan: draft.plan.id,
-        billingPeriod: draft.billingPeriod,
+        packageId: draft.package.id,
         amountBs: isFullyDiscounted ? 0 : parseMoney(form.amountBs),
         bcvRate: rateInfo.rate || undefined,
         payerPhone: isFullyDiscounted ? "" : form.payerPhone,
         bankCode: isFullyDiscounted ? "" : form.bankCode,
         referenceLast4: isFullyDiscounted ? "" : form.referenceLast4,
-        basePaymentId: quotedDraft.basePaymentId,
         referralCode: form.referralCode,
       });
       setSuccess(true);
@@ -306,44 +361,56 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
 
   return (
     <div className="course-detail-overlay payment-mobile-overlay is-visible" role="dialog" aria-modal="true">
-      <section className="course-detail-modal payment-mobile-modal">
+      <section className={`course-detail-modal payment-mobile-modal ${step === "intro" ? "is-intro" : "is-confirm"}`}>
         <header>
           <div>
             <p className="eyebrow">Pago móvil</p>
-            <h2>{draft.plan.name} · {periodLabel(draft.billingPeriod)}</h2>
-            <span>{formatUsd(quotedDraft.amountUsd)} {expectedBs ? `· Bs ${formatBs(expectedBs)}` : ""}</span>
+            <h2>{draft.package.name}</h2>
+            <div className="payment-package-summary">
+              <span>{draft.package.sybits.toLocaleString("es-VE")} Sybits</span>
+              <span>{draft.package.subjectUses} usos de seguimiento</span>
+              <span>{formatUsd(quotedDraft.amountUsd)} a pagar</span>
+            </div>
           </div>
           <button className="quiet-button" type="button" onClick={onClose} disabled={busy}>Cerrar</button>
         </header>
 
         {success ? (
           <div className="payment-success-panel">
-            <strong>Pago reportado con exito</strong>
+            <strong>Pago reportado con éxito</strong>
             <p>Tu solicitud quedó pendiente de verificación. Te llevaremos al perfil.</p>
           </div>
         ) : (
-          <div className="payment-mobile-body">
+          <div className={`payment-mobile-body ${step === "intro" ? "is-intro" : "is-confirm"}`}>
             {step === "intro" ? (
               <>
                 <div className="payment-rate-card">
-                  <span>Monto a pagar</span>
-                  <strong>{formatUsd(quotedDraft.amountUsd)}</strong>
-                  {draft.basePaymentId && <p>
-                    {draft.plan.name} {periodLabel(draft.billingPeriod)} {formatUsd(draft.plan[draft.billingPeriod])} − monto abonado {formatUsd(quotedDraft.creditedUsd)}.
-                    {" "}Vencimiento: {new Date(draft.subscriptionEndAt).toLocaleDateString("es-VE")}.
-                  </p>}
-              {quotedDraft.discountPercent > 0 ? (
-                <p>
-                  {quotedDraft.discountSource === "referral"
-                    ? `Incluye ${quotedDraft.discountPercent}% de descuento por el código de referido.`
-                    : `Incluye ${quotedDraft.discountPercent}% de descuento disponible para este pago.`}
-                </p>
-              ) : (
-                <p>Sin descuentos aplicados.</p>
-              )}
+                  <span>Monto del paquete en USD</span>
+                  <div className="payment-usd-prices">
+                    {quotedDraft.discountPercent > 0 && (
+                      <del>{formatUsd(quotedDraft.priceBeforeDiscountUsd ?? draft.package.priceUsd)}</del>
+                    )}
+                    <strong className="payment-usd-amount">{formatUsd(quotedDraft.amountUsd)}</strong>
+                  </div>
+                  <p>Pago único. Los Sybits y usos se suman a tu saldo al aprobarse el pago.</p>
+                  {quotedDraft.discountPercent > 0 ? (
+                    <p>
+                      {quotedDraft.discountSource === "referral"
+                        ? `Incluye ${quotedDraft.discountPercent}% de descuento por el código de referido.`
+                        : `Incluye ${quotedDraft.discountPercent}% de descuento disponible para este pago.`}
+                    </p>
+                  ) : (
+                    <p>Sin descuentos aplicados.</p>
+                  )}
                   {rateInfo.status === "loading" && <p>Consultando tasa BCV...</p>}
                   {rateInfo.status === "ready" && (
-                    <p>BCV: Bs {formatBs(rateInfo.rate)} · Total: <b>Bs {formatBs(expectedBs)}</b></p>
+                    <div className="payment-bs-total">
+                      <div>
+                        <span>Total a pagar en bolívares</span>
+                        <strong>Bs {formatBs(expectedBs)}</strong>
+                      </div>
+                      <small>Tasa BCV: Bs {formatBs(rateInfo.rate)} por USD</small>
+                    </div>
                   )}
                   {rateInfo.status === "error" && (
                     <p>No se pudo consultar la tasa automáticamente. Puedes confirmar el monto en bolívares manualmente.</p>
@@ -352,11 +419,11 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
                 {isFullyDiscounted ? (
                   <div className="payment-transfer-card">
                     <p className="payment-section-title">Descuento total aplicado</p>
-                    <p>No necesitas realizar una transferencia. Envía la solicitud para que el administrador active tu plan.</p>
+                    <p>No necesitas realizar una transferencia. Envía la solicitud para que el administrador añada el paquete a tus saldos.</p>
                   </div>
                 ) : (
                   <div className="payment-transfer-card">
-                      <p className="payment-section-title">Datos para pago móvil</p>
+                    <p className="payment-section-title">Datos para pago móvil</p>
                     <dl>
                       <div><dt>C.I.</dt><dd>{PAYMENT_TARGET.nationalId}</dd></div>
                       <div><dt>Teléfono</dt><dd>{PAYMENT_TARGET.displayPhone}</dd></div>
@@ -382,7 +449,7 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
               </>
             ) : (
               <form className="payment-confirm-form" onSubmit={submitPayment}>
-                <p className="payment-section-title">{isFullyDiscounted ? "Confirma la activación de tu plan" : "Confirma los datos de tu transferencia"}</p>
+                <p className="payment-section-title">{isFullyDiscounted ? "Confirma la compra de tu paquete" : "Confirma los datos de tu transferencia"}</p>
                 {isFullyDiscounted ? <p>La solicitud se enviará sin pago móvil porque tu descuento acumulado cubre el 100%.</p> : <>
                   <label>
                     Monto exacto en Bs
@@ -414,13 +481,13 @@ function PaymentMobileModal({ currentUser, draft, onClose }) {
                     />
                   </label>
                   <label>
-                    Últimos 4 dígitos de la referencia
+                    Últimos 6 dígitos de la referencia
                     <input
                       value={form.referenceLast4}
                       inputMode="numeric"
-                      maxLength={4}
-                      onChange={(event) => updatePaymentField(setForm, "referenceLast4", event.target.value.replace(/\D/g, "").slice(0, 4))}
-                      placeholder="1234"
+                      maxLength={6}
+                      onChange={(event) => updatePaymentField(setForm, "referenceLast4", event.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="123456"
                       required
                     />
                   </label>
@@ -517,7 +584,7 @@ function validatePaymentForm(form, isFullyDiscounted = false) {
   if (!/^\d+([.,]\d{1,2})?$/.test(form.amountBs.trim())) return "El monto debe ser numerico y puede tener hasta 2 decimales.";
   if (!/^0(2\d{2}|4(12|14|16|24|26))\d{7}$/.test(form.payerPhone.trim())) return "El teléfono debe ser venezolano y tener 11 dígitos.";
   if (!form.bankCode) return "Selecciona el banco emisor.";
-  if (!/^\d{4}$/.test(form.referenceLast4.trim())) return "La referencia debe tener exactamente 4 dígitos.";
+  if (!/^\d{6}$/.test(form.referenceLast4.trim())) return "La referencia debe tener exactamente 6 dígitos.";
   return "";
 }
 
@@ -530,11 +597,11 @@ function roundMoney(value) {
 }
 
 function formatUsd(value) {
-  return value ? `$${value}` : "$0";
-}
-
-function periodLabel(period) {
-  return period === "bimonthly" ? "bimensual" : period === "quarterly" ? "trimestral" : "mensual";
+  const amount = Number(value ?? 0);
+  return `$${amount.toLocaleString("en-US", {
+    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function formatBs(value) {
@@ -548,4 +615,15 @@ function planLabel(plan) {
   if (plan === "pro") return "Pro";
   if (plan === "excellence") return "Excellence";
   return "Gratis";
+}
+
+function packageLabel(packageId) {
+  const packageName = TOKEN_PACKAGES.find((item) => item.id === packageId)?.name;
+  if (packageName) return packageName;
+  if (packageId === "pro" || packageId === "excellence") return planLabel(packageId);
+  return "Paquete";
+}
+
+function discountForPackage(discounts, packageId) {
+  return Math.max(0, Number(discounts?.[packageId]) || 0);
 }

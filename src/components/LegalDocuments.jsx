@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 
 const CONTACT_EMAIL = "synapseacademiateam@gmail.com";
 const CONTACT_PHONE = "04242327486";
@@ -92,7 +93,7 @@ export function SignupTermsModal({ onClose, onAccept }) {
   const [activeDocument, setActiveDocument] = useState(null);
   const active = DOCUMENTS.find((document) => document.id === activeDocument);
 
-  return (
+  return createPortal((
     <div className="legal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="signup-terms-title">
       <section className="legal-modal">
         {active ? (
@@ -136,17 +137,17 @@ export function SignupTermsModal({ onClose, onAccept }) {
         )}
       </section>
     </div>
-  );
+  ), document.body);
 }
 
-function LegalDocumentModal({ document, onClose }) {
-  return (
-    <div className="legal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby={`legal-${document.id}`}>
+function LegalDocumentModal({ document: legalDocument, onClose }) {
+  return createPortal((
+    <div className="legal-modal-overlay" role="dialog" aria-modal="true" aria-labelledby={`legal-${legalDocument.id}`}>
       <section className="legal-modal">
-        <LegalDocumentContent document={document} onClose={onClose} />
+        <LegalDocumentContent document={legalDocument} onClose={onClose} />
       </section>
     </div>
-  );
+  ), document.body);
 }
 
 function LegalDocumentContent({ document, onBack, onClose }) {

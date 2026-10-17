@@ -1,6 +1,6 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery } from "./_generated/server";
-import { isKnownAdmin, needsFreeMaterialQuotaReset, resolveActivePlan, resolveMaterialUsage } from "./users";
+import { internalQuery } from "./_generated/server";
+import { isKnownAdmin } from "./users";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif"]);
@@ -31,48 +31,40 @@ export const authorizeDelete = internalQuery({
   },
 });
 
-export const authorizeDownload = internalMutation({
+export const authorizeDownload = internalQuery({
   args: {
     actorEmail: v.string(),
     storagePath: v.string(),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const users = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", args.actorEmail)).take(10);
+    const actorEmail = String(args.actorEmail).trim().toLowerCase();
+    const users = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", actorEmail)).take(10);
     const user = users.find((item) => item.userType === "admin") ?? users[0] ?? null;
     if (!user || user.userType === "blocked") throw new Error("La cuenta no tiene acceso a materiales.");
 
     let document = await ctx.db.query("documents")
       .withIndex("by_storage_path", (q) => q.eq("storagePath", args.storagePath)).first();
+    const isImageAsset = !document;
     if (!document) {
       document = await ctx.db.query("documents")
         .withIndex("by_image_storage_path", (q) => q.eq("imageStoragePath", args.storagePath)).first();
     }
     if (!document) throw new Error("El archivo no corresponde a un material publicado.");
-    if (await isKnownAdmin(ctx, args.actorEmail)) return null;
+    const isCollaborator = users.some((item) => item.userType === "collaborator");
+    if (await isKnownAdmin(ctx, actorEmail) || isCollaborator) return null;
+    if (isImageAsset || String(document.level ?? "").toLowerCase() !== "pro") return null;
 
-    const activePlan = await resolveActivePlan(ctx, user, args.actorEmail);
-    if (activePlan !== "free" || String(document.level ?? "").toLowerCase() !== "pro") return null;
-
-    const now = Date.now();
-    const usage = resolveMaterialUsage(user, activePlan, now);
-    const uses = usage.uses;
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    if (term?.processing) throw new Error("Se está reiniciando el trimestre. Intenta abrir el material en unos segundos.");
     const documentId = String(document._id);
-    if (uses.includes(documentId)) return null;
-    const referralBonus = (user.referralMaterialBonusEndsAt ?? 0) > now
-      ? Math.max(0, Math.floor(user.referralMaterialBonus ?? 0))
-      : 0;
-    if (uses.length >= 3 + referralBonus) throw new Error("Ya alcanzaste el límite mensual de materiales Pro.");
-    await ctx.db.patch(user._id, {
-      proMaterialPeriodStart: usage.periodStart,
-      proMaterialPeriodEnd: usage.periodEnd,
-      proMaterialUses: [...uses, documentId],
-      ...(needsFreeMaterialQuotaReset(user, activePlan, now) ? {
-        plan: "free",
-        planExpirationScheduledAt: undefined,
-        proMaterialResetForPlanExpiresAt: user.planExpiresAt,
-      } : {}),
-    });
+    const unlockedIds = user.proMaterialAccessVersion === 1
+      && (!term || user.proMaterialPeriodStart === term.startedAt)
+      ? (user.proMaterialUses ?? [])
+      : [];
+    if (!unlockedIds.includes(documentId)) {
+      throw new Error("Desbloquea este material con 15 Sybits antes de descargarlo.");
+    }
     return null;
   },
 });

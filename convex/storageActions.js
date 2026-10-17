@@ -32,7 +32,7 @@ export const createDownload = action({
   returns: v.string(),
   handler: async (ctx, args) => {
     const { email } = await requireAuthenticatedEmail(ctx);
-    await ctx.runMutation(internal.storageAuth.authorizeDownload, { actorEmail: email, storagePath: args.storagePath });
+    await ctx.runQuery(internal.storageAuth.authorizeDownload, { actorEmail: email, storagePath: args.storagePath });
     const expiresIn = Math.min(600, Math.max(30, Math.floor(args.expiresIn ?? 60)));
     const { data, error } = await storageClient().storage.from(BUCKET).createSignedUrl(args.storagePath, expiresIn);
     if (error || !data?.signedUrl) throw new Error("No se pudo autorizar la entrega del archivo.");

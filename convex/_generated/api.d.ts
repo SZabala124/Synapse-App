@@ -22,6 +22,8 @@ import type * as http from "../http.js";
 import type * as loginLimits from "../loginLimits.js";
 import type * as paymentPricing from "../paymentPricing.js";
 import type * as payments from "../payments.js";
+import type * as professorCourses from "../professorCourses.js";
+import type * as professors from "../professors.js";
 import type * as profileSync from "../profileSync.js";
 import type * as quarter from "../quarter.js";
 import type * as quarterAccess from "../quarterAccess.js";
@@ -55,6 +57,8 @@ declare const fullApi: ApiFromModules<{
   loginLimits: typeof loginLimits;
   paymentPricing: typeof paymentPricing;
   payments: typeof payments;
+  professorCourses: typeof professorCourses;
+  professors: typeof professors;
   profileSync: typeof profileSync;
   quarter: typeof quarter;
   quarterAccess: typeof quarterAccess;

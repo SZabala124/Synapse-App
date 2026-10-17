@@ -1026,12 +1026,14 @@ export function sharedCourseInstances(target, programs = flowPrograms) {
   const targetCode = String(target?.code ?? "").trim().toLocaleUpperCase();
   const targetName = normalizeCourseName(target?.name);
   if (!targetCode || !targetName) return [];
+  const isElective = targetCode === "FGE" || targetName.startsWith("electiva ");
 
   return programs.flatMap((program) => program.periods.flatMap((period, periodIndex) =>
     period.flatMap((course, courseIndex) => {
       if ((targetCode === "FGE" || targetCode === "FPSXXXX" || targetCode === "FPSXXX") && program.id !== target.career) return [];
       if (normalizeCourseName(course.name) !== targetName) return [];
       const id = `${program.id}-${periodIndex + 1}-${courseIndex + 1}-${course.code}`;
+      if (isElective && target.id && id !== target.id) return [];
       return [{ ...course, id, career: program.id, period: periodIndex + 1 }];
     }),
   ));

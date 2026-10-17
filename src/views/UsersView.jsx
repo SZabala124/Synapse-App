@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
@@ -17,10 +17,12 @@ const CAREER_LABELS = {
   "economia-empresarial": "Economía Empresarial",
   "contaduria-publica": "Contaduría Pública",
 };
+const CAREER_FILTER_OPTIONS = Object.entries(CAREER_LABELS).map(([value, label]) => ({ value, label }));
 
 export function UsersView({ adminEmail }) {
   const users = useQuery(api.users.listForAdmin, { adminEmail }) ?? [];
   const setUserBlocked = useMutation(api.users.setUserBlocked);
+  const setUserType = useMutation(api.users.setUserType);
   const term = useQuery(api.academicTerms.status, { adminEmail });
   const resetTerm = useMutation(api.academicTerms.reset);
   const updateTermName = useMutation(api.academicTerms.updateDisplayName);
@@ -33,7 +35,11 @@ export function UsersView({ adminEmail }) {
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
-  const visibleUsers = filterUsers(users, search);
+  const [careerFilter, setCareerFilter] = useState("all");
+  const [careerFilterOpen, setCareerFilterOpen] = useState(false);
+  const [typeBusyEmail, setTypeBusyEmail] = useState("");
+  const [typeUpdateError, setTypeUpdateError] = useState("");
+  const visibleUsers = filterUsers(users, search, careerFilter);
 
   useEffect(() => {
     setTermName(term?.displayName ?? "");
@@ -60,7 +66,7 @@ export function UsersView({ adminEmail }) {
         <div className="materials-heading-copy">
           <p className="eyebrow">Administración</p>
           <h1>Usuarios</h1>
-          <p>Revisa todas las cuentas registradas, sus datos, planes y estado de acceso dentro de Synapse.</p>
+          <p>Revisa las cuentas registradas, su tipo de usuario, carreras y estado de acceso dentro de Synapse.</p>
         </div>
         <div className="users-summary-card">
           <span>Total usuarios</span>
@@ -98,7 +104,7 @@ export function UsersView({ adminEmail }) {
         {termNameMessage && <span className="quarter-term-name-message" role="status">{termNameMessage}</span>}
       </form>
 
-      <div className="users-search-row">
+      <div className="users-search-row users-filter-row">
         <label className="users-search-field">
           <span>Buscar usuario</span>
           <input
@@ -108,6 +114,36 @@ export function UsersView({ adminEmail }) {
             onChange={(event) => setSearch(event.target.value)}
           />
         </label>
+        <div className="users-search-field users-career-filter">
+          <span>Filtrar por carrera</span>
+          <div className={careerFilterOpen ? "custom-select is-open" : "custom-select"}>
+            <button
+              className="custom-select-trigger"
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={careerFilterOpen}
+              aria-label="Filtrar por carrera seleccionada"
+              onClick={() => setCareerFilterOpen((open) => !open)}
+              onBlur={(event) => {
+                if (!event.currentTarget.parentElement?.contains(event.relatedTarget)) setCareerFilterOpen(false);
+              }}
+            >
+              <span className="custom-select-label">{careerFilter === "all" ? "Todas las carreras" : CAREER_LABELS[careerFilter]}</span>
+              <span className="custom-select-chevron" aria-hidden="true" />
+            </button>
+            {careerFilterOpen && <div className="custom-select-menu" role="listbox" aria-label="Carreras seleccionadas">
+              {[{ value: "all", label: "Todas las carreras" }, ...CAREER_FILTER_OPTIONS].map((option) => <button
+                key={option.value}
+                type="button"
+                role="option"
+                aria-selected={careerFilter === option.value}
+                className={careerFilter === option.value ? "custom-select-option is-selected" : "custom-select-option"}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { setCareerFilter(option.value); setCareerFilterOpen(false); }}
+              ><span className="custom-select-label">{option.label}</span></button>)}
+            </div>}
+          </div>
+        </div>
         <div className="users-search-count">
           <span>Resultados</span>
           <strong>{visibleUsers.length}</strong>
@@ -123,8 +159,8 @@ export function UsersView({ adminEmail }) {
         )}
         {users.length > 0 && visibleUsers.length === 0 && (
           <article className="material-empty-state">
-            <h3>No hay usuarios con esa búsqueda</h3>
-            <p>Prueba buscar por nombre, apellido o correo completo.</p>
+            <h3>No hay usuarios con esos filtros</h3>
+            <p>Prueba con otro nombre, correo o carrera.</p>
           </article>
         )}
         {visibleUsers.map((user) => {
@@ -141,7 +177,7 @@ export function UsersView({ adminEmail }) {
                   <h2>{fullName(user)}</h2>
                   <p>{user.email}</p>
                 </div>
-                <strong className="user-plan-tag">{planLabel(user.plan)}</strong>
+                <strong className="user-plan-tag">{isAdmin ? "Admin" : user.userType === "collaborator" ? "Colaborador" : isBlocked ? "Bloqueado" : "Estudiante"}</strong>
               </div>
 
               <dl className="user-admin-details">
@@ -155,7 +191,34 @@ export function UsersView({ adminEmail }) {
               </dl>
 
               <div className="user-admin-actions">
-                {user.userType !== "admin" && user.storedPlan !== "free" && (
+                <div className="user-type-editor">
+                  <span>Tipo de usuario</span>
+                  <UserTypeSelect
+                    value={user.userType ?? "user"}
+                    ariaLabel={`Tipo de usuario para ${user.email}`}
+                    options={[
+                      { value: "user", label: "Usuario" },
+                      { value: "collaborator", label: "Colaborador" },
+                      { value: "admin", label: "Admin" },
+                      { value: "blocked", label: "Bloqueado" },
+                    ]}
+                    disabled={typeBusyEmail === user.email || user.email === adminEmail}
+                    onChange={async (userType) => {
+                      setTypeBusyEmail(user.email);
+                      setTypeUpdateError("");
+                      try {
+                        await setUserType({ adminEmail, targetEmail: user.email, userType });
+                      } catch (error) {
+                        setTypeUpdateError(`${user.email}: ${error.message ?? "No se pudo cambiar el tipo de usuario."}`);
+                      } finally {
+                        setTypeBusyEmail("");
+                      }
+                    }}
+                  />
+                  {typeBusyEmail === user.email && <small role="status">Actualizando…</small>}
+                  {typeUpdateError.startsWith(`${user.email}:`) && <small className="auth-error" role="alert">{typeUpdateError.slice(user.email.length + 2)}</small>}
+                </div>
+                {user.userType !== "admin" && (user.storedPlan !== "free" || user.userType === "collaborator") && (
                   <PlanExpirationEditor adminEmail={adminEmail} user={user} />
                 )}
                 <div className="user-admin-primary-actions">
@@ -180,7 +243,7 @@ export function UsersView({ adminEmail }) {
           <section className="course-detail-modal subject-edit-confirm-modal">
             <header><h2 id="reset-term-title">¿Reiniciar el trimestre?</h2></header>
             <div className="course-detail-body">
-              <p>Se quitarán las materias seleccionadas y los materiales Pro desbloqueados de todas las cuentas Gratis. Recuperarán sus 2 ediciones de materias.</p>
+              <p>Se quitarán las materias seleccionadas y los materiales Pro desbloqueados de todas las cuentas, excepto las del administrador. Los Sybits no gastados se conservarán.</p>
               <p>Todas las cuentas Gratis, Pro y Excellence recuperarán su cambio de carreras y conservarán las carreras seleccionadas. Los administradores seguirán sin límite.</p>
               <p>El próximo reinicio automático será dentro de 3 meses y una semana. Este cambio no se puede deshacer.</p>
               {resetError && <p className="auth-error" role="alert">{resetError}</p>}
@@ -208,6 +271,80 @@ export function UsersView({ adminEmail }) {
         document.body
       )}
     </section>
+  );
+}
+
+function UserTypeSelect({ value, options, onChange, disabled, ariaLabel }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef(null);
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+  const selected = options.find((option) => option.value === value) ?? options[0];
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function handlePointerDown(event) {
+      if (!rootRef.current?.contains(event.target)) setOpen(false);
+    }
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const items = [...(menuRef.current?.querySelectorAll("[role='option']") ?? [])];
+      const currentIndex = items.indexOf(document.activeElement);
+      const offset = event.key === "ArrowDown" ? 1 : -1;
+      const nextIndex = currentIndex < 0
+        ? (offset > 0 ? 0 : items.length - 1)
+        : (currentIndex + offset + items.length) % items.length;
+      event.preventDefault();
+      items[nextIndex]?.focus();
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="user-type-select" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        className="user-type-select-trigger"
+        type="button"
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span>{selected?.label ?? "Usuario"}</span>
+        <span className="user-type-select-chevron" aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="user-type-select-menu" role="listbox" aria-label={ariaLabel} ref={menuRef}>
+          {options.map((option) => (
+            <button
+              key={option.value}
+              className={option.value === value ? "user-type-select-option is-selected" : "user-type-select-option"}
+              type="button"
+              role="option"
+              aria-selected={option.value === value}
+              onClick={() => {
+                setOpen(false);
+                if (option.value !== value) onChange(option.value);
+              }}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -316,7 +453,7 @@ function PlanExpirationEditor({ adminEmail, user }) {
   return (
     <div className="user-plan-expiration-control">
       <label>
-        Cambiar vencimiento
+        {user.userType === "collaborator" ? "Vencimiento Colaborador" : "Cambiar vencimiento"}
         <input
           type="datetime-local"
           value={value}
@@ -376,14 +513,9 @@ function initials(user) {
 
 function userTypeLabel(userType) {
   if (userType === "admin") return "Admin";
+  if (userType === "collaborator") return "Colaborador";
   if (userType === "blocked") return "Bloqueado";
   return "Usuario";
-}
-
-function planLabel(plan) {
-  if (plan === "excellence") return "Excellence";
-  if (plan === "pro") return "Pro";
-  return "Gratis";
 }
 
 function formatCareers(careers = []) {
@@ -410,11 +542,14 @@ function toDateTimeLocal(timestamp) {
   return localDate.toISOString().slice(0, 16);
 }
 
-function filterUsers(users, search) {
-  return users.filter((user) => matchesFuzzySearch(search, [
-    user.firstName,
-    user.lastName,
-    fullName(user),
-    user.email,
-  ]));
+function filterUsers(users, search, careerFilter) {
+  return users.filter((user) => {
+    if (careerFilter !== "all" && !(user.careers ?? []).includes(careerFilter)) return false;
+    return matchesFuzzySearch(search, [
+      user.firstName,
+      user.lastName,
+      fullName(user),
+      user.email,
+    ]);
+  });
 }

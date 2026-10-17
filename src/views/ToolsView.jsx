@@ -82,6 +82,7 @@ const toolCatalog = [
 const fallbackSubjects = [
   { id: "sub-matematica-basica", name: "Matemática Básica" },
 ];
+const TOOL_SYBITS_COST = 30;
 
 export function ToolsView({
   subjects,
@@ -155,17 +156,35 @@ export function ToolsView({
   }
 
   async function openTool(tool) {
-    const access = buildToolAccessPrompt(tool, {
-      currentPlan,
-      entitlements,
-      userEmail,
-      consumeToolAccess,
-    });
-    if (access && !access.allowed) {
-      setAccessPrompt({ ...access, tool });
+    const isAdmin = Boolean(entitlements?.isAdmin);
+    const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator";
+    const isUnlocked = Boolean(entitlements?.tools?.usedIds?.includes(tool.id));
+    if (isAdmin || isCollaborator || isUnlocked) {
+      setActiveTool(tool);
       return;
     }
-    setActiveTool(tool);
+
+    const initialBalance = currentPlan === "excellence" ? 600 : currentPlan === "pro" ? 180 : 15;
+    const balance = Number(entitlements?.sybitsBalance ?? initialBalance);
+    if (balance < TOOL_SYBITS_COST) {
+      setAccessPrompt({
+        title: "Saldo insuficiente",
+        message: `Esta herramienta cuesta ${TOOL_SYBITS_COST} Sybits y tienes ${balance}. Compra un paquete para añadir Sybits a tu saldo.`,
+        confirmLabel: "Ver paquetes",
+        onConfirm: () => { window.location.hash = "plans"; },
+        tool,
+      });
+      return;
+    }
+
+    setAccessPrompt({
+      title: "Desbloquear herramienta",
+      message: `Desbloquear ${tool.title} cuesta ${TOOL_SYBITS_COST} Sybits. Podrás usarla hasta el reinicio trimestral. Tu saldo quedará en ${balance - TOOL_SYBITS_COST} Sybits.`,
+      confirmLabel: `Pagar ${TOOL_SYBITS_COST} Sybits`,
+      needsConfirmation: true,
+      onConfirm: () => consumeToolAccess({ email: userEmail, toolId: tool.id }),
+      tool,
+    });
   }
 
   useEffect(() => {
@@ -185,11 +204,11 @@ export function ToolsView({
 
   return (
     <section className="workspace">
-      <div className="workspace-header workspace-header-top-aligned">
+      <div className="workspace-header workspace-header-top-aligned tools-workspace-header">
         <div className="materials-heading-copy">
           <p className="eyebrow">Calculadoras academicas</p>
           <h1>Herramientas</h1>
-          <p>Calculadoras y asistentes de resolución para problemas de distintas materias, sin depender de la biblioteca.</p>
+          <p>{entitlements?.isCollaborator ? "Todas las herramientas están incluidas para colaboradores." : `Desbloquea cada herramienta por ${TOOL_SYBITS_COST} Sybits y úsala hasta el reinicio trimestral.`}</p>
           <div className="cache-note material-status-note">
             {toolsLocked ? "Herramientas disponibles desde el plan Pro" : `${visibleTools.length} herramientas encontradas`}
           </div>
@@ -281,9 +300,19 @@ export function ToolsView({
           prompt={accessPrompt}
           onClose={() => setAccessPrompt(null)}
           onContinue={async () => {
-            await accessPrompt.onConfirm?.();
-            if (accessPrompt.needsConfirmation) setActiveTool(accessPrompt.tool);
-            setAccessPrompt(null);
+            try {
+              await accessPrompt.onConfirm?.();
+              if (accessPrompt.needsConfirmation) setActiveTool(accessPrompt.tool);
+              setAccessPrompt(null);
+            } catch (error) {
+              setAccessPrompt((current) => ({
+                ...current,
+                message: error?.message ?? "No se pudo desbloquear la herramienta. Revisa tu saldo e inténtalo de nuevo.",
+                confirmLabel: "Entendido",
+                needsConfirmation: false,
+                onConfirm: null,
+              }));
+            }
           }}
         />,
         document.body,
@@ -292,82 +321,20 @@ export function ToolsView({
   );
 }
 
-function buildToolAccessPrompt(tool, { currentPlan, entitlements, userEmail, consumeToolAccess }) {
-  if (currentPlan === "excellence" || entitlements?.isAdmin) return { allowed: true };
-  if (currentPlan === "free") {
-    return {
-      allowed: false,
-      title: "Herramienta Pro",
-      message: "Las herramientas no están incluidas en el plan gratuito. Mejora a Pro para usar hasta 3 herramientas al mes o a Excellence para usarlas sin límites.",
-      confirmLabel: "Ver planes",
-      onConfirm: () => { window.location.hash = "plans"; },
-    };
-  }
-  const usedIds = entitlements?.tools?.usedIds ?? [];
-  if (usedIds.includes(tool.id)) return { allowed: true };
-  const remaining = entitlements?.tools?.remaining ?? 0;
-  if (remaining <= 0) {
-    return {
-      allowed: false,
-      title: "Limite mensual alcanzado",
-      message: "Ya usaste tus 3 herramientas de este mes. Excellence desbloquea todas las herramientas sin limite mensual.",
-      confirmLabel: "Ver planes",
-      onConfirm: () => { window.location.hash = "plans"; },
-    };
-  }
-  return {
-    allowed: false,
-    needsConfirmation: true,
-    title: "Usar herramienta",
-    message: `Esta herramienta gastará 1 de tus 3 herramientas del mes. Te quedarán ${Math.max(0, remaining - 1)}.`,
-    confirmLabel: "Usar herramienta",
-    onConfirm: async () => {
-      if (!userEmail) return;
-      await consumeToolAccess({ email: userEmail, toolId: tool.id });
-    },
-  };
-}
-
 function getToolAccessBadge(tool, { currentPlan, entitlements }) {
-  if (entitlements?.isAdmin || currentPlan === "excellence") {
-    return {
-      icon: "✓",
-      label: "Desbloqueada",
-      title: "Herramienta desbloqueada por tu plan.",
-      className: "has-access-unlocked",
-    };
+  if (entitlements?.isAdmin || entitlements?.isCollaborator || entitlements?.tools?.usedIds?.includes(tool.id)) {
+    return { className: "has-access-unlocked", icon: "✓", label: entitlements?.isCollaborator ? "Incluida" : "Desbloqueada", title: entitlements?.isCollaborator ? "Incluida sin costo para colaboradores" : "Disponible hasta el reinicio trimestral" };
   }
-  if (currentPlan === "free") {
-    return {
-      icon: "⌁",
-      label: "0 usos",
-      title: "Tu plan gratis tiene 0 usos de herramientas. Mejora a Pro para desbloquear 3 herramientas al mes.",
-      className: "has-access-locked",
-    };
-  }
-  const usedIds = entitlements?.tools?.usedIds ?? [];
-  const remaining = entitlements?.tools?.remaining ?? 0;
-  if (usedIds.includes(tool.id)) {
-    return {
-      icon: "✓",
-      label: `Desbloqueada · ${remaining} usos`,
-      title: `Ya usaste cupo para esta herramienta este mes. Te quedan ${remaining} usos de herramientas.`,
-      className: "has-access-unlocked",
-    };
-  }
-  if (remaining > 0) {
-    return {
-      icon: "↯",
-      label: `${remaining} usos`,
-      title: `Esta herramienta usará uno de tus cupos mensuales. Te quedan ${remaining} usos.`,
-      className: "has-access-quota",
-    };
-  }
+  const initialBalance = currentPlan === "excellence" ? 600 : currentPlan === "pro" ? 180 : 15;
+  const balance = Number(entitlements?.sybitsBalance ?? initialBalance);
+  const canUnlock = balance >= TOOL_SYBITS_COST;
   return {
-    icon: "⌁",
-    label: "0 usos",
-    title: "Ya usaste tus 3 herramientas del mes.",
-    className: "has-access-locked",
+    className: canUnlock ? "has-access-quota" : "has-access-locked",
+    icon: "◉",
+    label: `${TOOL_SYBITS_COST} Sybits`,
+    title: canUnlock
+      ? `Tienes ${balance} Sybits. Puedes desbloquear esta herramienta por ${TOOL_SYBITS_COST} hasta el reinicio trimestral.`
+      : `Necesitas ${TOOL_SYBITS_COST} Sybits para desbloquear esta herramienta. Tu saldo es ${balance}.`,
   };
 }
 

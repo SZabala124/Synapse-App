@@ -4,7 +4,7 @@ import { currentTerm } from "./academicTerms";
 import { flowPrograms } from "./flowData";
 import { isAdmin, resolveActivePlan, saveUserSubjectSelection } from "./users";
 import { requireAuthenticatedEmail } from "./security";
-import { canEditTrackedSubject, FREE_TRACKED_SUBJECT_LIMIT, MAX_QUARTER_SUBJECTS } from "./quarterAccess";
+import { MAX_QUARTER_SUBJECTS } from "./quarterAccess";
 import { evaluationStats as calculateEvaluationStats } from "./quarterStats";
 import { bumpQuarterRevision, pruneQuarterSchedule } from "./quarterScheduleSync";
 
@@ -77,11 +77,11 @@ export const getQuarterOverview = query({
       term: publicTerm(term),
       subjects,
       selectedCourseCodes,
-      trackedSubjects: trackedSubjects.map((item, index) => ({
+      trackedSubjects: trackedSubjects.map((item) => ({
         id: item._id,
         courseCode: item.courseCode,
         passTarget: item.passTarget,
-        editable: canEditTrackedSubject({ plan, isAdmin: admin, index }),
+        editable: true,
       })),
       evaluationStats,
       scheduleSubjects: scheduleSubjects.map((item) => ({ id: item._id, courseCode: item.courseCode, color: item.color, classroom: item.classroom ?? "" })),
@@ -175,14 +175,20 @@ export const trackSubject = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const { email, user, term, admin } = await workspaceAccess(ctx, args.email);
+    if (term.processing || term.resetAt <= Date.now()) throw new Error("El trimestre se está reiniciando. Inténtalo de nuevo en unos minutos.");
     const planner = await getPlanner(ctx, email, term, user, { admin });
     if (!planner.selectedCourseCodes.includes(args.courseCode)) throw new Error("La materia debe estar seleccionada para este trimestre.");
     const existing = await getTrackedSubject(ctx, email, term, args.courseCode);
     if (existing) return null;
-    if (!admin && user.plan === "free") {
-      const tracked = await ctx.db.query("quarterSubjects")
-        .withIndex("by_user_term", (q) => q.eq("userEmail", email).eq("termStartedAt", term.startedAt)).take(4);
-      if (tracked.length >= FREE_TRACKED_SUBJECT_LIMIT) throw new Error("Ya alcanzaste el límite gratis de seguimiento para este trimestre.");
+    if (!admin) {
+      const initialBalance = user.plan === "excellence" ? 25 : user.plan === "pro" ? 7 : 2;
+      const balance = Math.max(0, Math.floor(Number(user.subjectUseBalance ?? initialBalance)));
+      if (balance < 1) throw new Error("No te quedan usos de seguimiento de materias. Compra un paquete para añadir más.");
+      await ctx.db.patch(user._id, {
+        subjectUseBalance: balance - 1,
+        subjectUsesInitializedAt: user.subjectUsesInitializedAt ?? Date.now(),
+        subjectUsesGrantPlan: user.subjectUsesGrantPlan ?? user.plan,
+      });
     }
     const now = Date.now();
     await ctx.db.insert("quarterSubjects", { userEmail: email, termStartedAt: term.startedAt, courseCode: args.courseCode, passTarget: 9.5, evaluationStats: calculateEvaluationStats([]), createdAt: now, updatedAt: now });
@@ -435,14 +441,11 @@ async function getTrackedSubject(ctx, email, term, courseCode) {
     .withIndex("by_user_term_course", (q) => q.eq("userEmail", email).eq("termStartedAt", term.startedAt).eq("courseCode", courseCode)).first();
 }
 
-async function requireEditableTrackedSubject(ctx, email, term, courseCode, { user, admin }) {
+async function requireEditableTrackedSubject(ctx, email, term, courseCode) {
   const tracked = await ctx.db.query("quarterSubjects")
     .withIndex("by_user_term", (q) => q.eq("userEmail", email).eq("termStartedAt", term.startedAt)).order("asc").take(100);
   const index = tracked.findIndex((item) => item.courseCode === courseCode);
   if (index < 0) throw new Error("Activa el seguimiento de esta materia primero.");
-  if (!canEditTrackedSubject({ plan: user.plan, isAdmin: admin, index })) {
-    throw new Error("Esta materia quedó en modo de solo lectura al vencer tu plan. Mejora tu plan para volver a editarla.");
-  }
   return tracked[index];
 }
 

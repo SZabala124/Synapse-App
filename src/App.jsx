@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "../convex/_generated/api";
 import { FLOW_CATALOG_VERSION } from "../convex/flowData";
-import { activities, flowPeriods, subjects } from "./data/demoData";
+import { flowPeriods, subjects } from "./data/demoData";
 import { loadJson, saveJson } from "./utils/localStore";
 import { clearConvexCache, getConvexCacheMeta, readConvexCache, writeConvexCache } from "./utils/convexCache";
 import { useCachedConvexQuery } from "./hooks/useCachedConvexQuery";
@@ -19,7 +19,7 @@ import { MaterialsView } from "./views/MaterialsView";
 import { ProfileView } from "./views/ProfileView";
 import { PublicLanding } from "./views/PublicLanding";
 import { ToolsView } from "./views/ToolsView";
-import { CommentsView } from "./views/CommentsView";
+import { ProfessorsView } from "./views/ProfessorsView";
 import { PlansView } from "./views/PlansView";
 import { PaymentsView } from "./views/PaymentsView";
 import { QuarterView } from "./views/QuarterView";
@@ -60,6 +60,46 @@ export default function App({ convexEnabled = false }) {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    const modalSelector = [
+      ".course-detail-overlay",
+      ".requirement-notice-overlay",
+      ".legal-modal-overlay",
+      ".quarter-evaluation-backdrop",
+      ".quarter-modal-backdrop",
+      ".professor-overlay",
+      ".professor-delete-overlay",
+    ].join(",");
+
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const removedNode of record.removedNodes) {
+          if (!(removedNode instanceof HTMLElement) || removedNode.closest(".modal-exit-ghost")) continue;
+          const overlays = [];
+          if (removedNode.matches(modalSelector)) overlays.push(removedNode);
+          overlays.push(...removedNode.querySelectorAll(modalSelector));
+          const outermostOverlays = overlays.filter((overlay) => !overlays.some((other) => other !== overlay && other.contains(overlay)));
+
+          for (const overlay of outermostOverlays) {
+            if (overlay.classList.contains("modal-exit-ghost") || overlay.dataset.modalExitStarted) continue;
+            overlay.dataset.modalExitStarted = "true";
+            const ghost = overlay.cloneNode(true);
+            ghost.classList.add("modal-exit-ghost");
+            ghost.setAttribute("aria-hidden", "true");
+            ghost.setAttribute("inert", "");
+            ghost.removeAttribute("id");
+            ghost.querySelectorAll("[id]").forEach((element) => element.removeAttribute("id"));
+            document.body.append(ghost);
+            window.setTimeout(() => ghost.remove(), 260);
+          }
+        }
+      }
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     window.localStorage.removeItem(SESSION_KEY);
@@ -144,6 +184,13 @@ export default function App({ convexEnabled = false }) {
         if (recoveryFromUrl) openRecovery();
         return;
       }
+      if (event === "SIGNED_IN") {
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${window.location.pathname}${window.location.search}#landing`,
+        );
+      }
       if (!handlingPasswordRecovery) applySession(session);
     });
     return () => {
@@ -153,11 +200,17 @@ export default function App({ convexEnabled = false }) {
   }, []);
 
   function openAuth(mode) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
     setAuthMode(mode);
     setAuthRequested(true);
   }
 
   function handleAuthSuccess(user) {
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}#landing`,
+    );
     setAuthRequested(false);
     setLoadingUser(user);
     window.setTimeout(() => {
@@ -168,6 +221,12 @@ export default function App({ convexEnabled = false }) {
 
   async function handleSignOut() {
     if (supabase) await supabase.auth.signOut({ scope: "local" });
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${window.location.search}`,
+    );
+    window.scrollTo(0, 0);
     window.localStorage.removeItem(SESSION_KEY);
     window.localStorage.removeItem(LOCAL_USERS_KEY);
     setCurrentUser(null);
@@ -203,7 +262,7 @@ export default function App({ convexEnabled = false }) {
           handleAuthSuccess(user);
         }} convexEnabled={convexEnabled} />
       ) : (
-        <PublicLanding onAuthClick={openAuth} />
+        <PublicLanding onAuthClick={openAuth} theme={theme} onThemeChange={setTheme} />
       )}
     </>
   );
@@ -230,6 +289,7 @@ function AppLoader() {
 
 function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, onUserUpdate, onSignOut }) {
   const [route, setRoute] = useState(() => window.location.hash.replace("#", "") || "landing");
+  const routeRef = useRef(route);
   const [appState, setAppState] = useState(() => loadJson(STORAGE_KEY, defaultState));
   const [toast, setToast] = useState("");
   const [subjectSelectionOpen, setSubjectSelectionOpen] = useState(false);
@@ -253,21 +313,45 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
   const currentUserWithSubjectSelection = useMemo(() => ({
     ...currentUser,
     plan: entitlements?.plan ?? subjectSelection?.plan ?? currentUser.plan ?? "free",
+    userType: entitlements?.userType ?? subjectSelection?.userType ?? currentUser.userType ?? "user",
     selectedSubjectCodes: subjectSelection?.selectedSubjectCodes ?? currentUser.selectedSubjectCodes ?? [],
-  }), [currentUser, entitlements?.plan, subjectSelection?.plan, subjectSelection?.selectedSubjectCodes]);
+    subjectUseBalance: entitlements?.subjectUseBalance ?? subjectSelection?.subjectUseBalance ?? currentUser.subjectUseBalance,
+  }), [currentUser, entitlements?.plan, entitlements?.subjectUseBalance, entitlements?.userType, subjectSelection?.plan, subjectSelection?.selectedSubjectCodes, subjectSelection?.subjectUseBalance, subjectSelection?.userType]);
   const isAdminForMaterialAccess = subjectSelection?.userType === "admin" || ADMIN_EMAIL_FALLBACKS.includes(currentUser.email.toLowerCase());
-  const canSeeAllCareerSubjects = isAdminForMaterialAccess || canUserSeeAllCareerSubjects(currentUserWithSubjectSelection);
+  const isCollaborator = !isAdminForMaterialAccess && currentUserWithSubjectSelection.userType === "collaborator";
+  const canSeeAllCareerSubjects = isAdminForMaterialAccess;
   const pendingAdminPaymentCount = useQuery(api.payments.pendingCount, convexEnabled && isAdminForMaterialAccess ? { adminEmail: currentUser.email } : "skip");
   const isBlockedUser = convexEnabled && (subjectSelection?.userType === "blocked" || entitlements?.userType === "blocked");
-  const hasPaidPlan = ["pro", "excellence"].includes(currentUserWithSubjectSelection.plan);
-  const planExpiresAt = useQuery(api.payments.planExpiration,
-    convexEnabled && hasPaidPlan && !isAdminForMaterialAccess
-      ? { userEmail: currentUser.email, plan: currentUserWithSubjectSelection.plan } : "skip");
+  const showSybitsBalance = convexEnabled && !isAdminForMaterialAccess
+    && entitlements?.userType !== "collaborator" && currentUserWithSubjectSelection.userType !== "collaborator";
+
+  const commitRouteChange = useCallback((nextRoute) => {
+    if (routeRef.current === nextRoute) return;
+    routeRef.current = nextRoute;
+    if (typeof document.startViewTransition !== "function") {
+      setRoute(nextRoute);
+      return;
+    }
+    try {
+      document.startViewTransition(() => flushSync(() => setRoute(nextRoute)));
+    } catch {
+      setRoute(nextRoute);
+    }
+  }, []);
+
+  const navigateToRoute = useCallback((nextRoute) => {
+    const nextHash = `#${nextRoute}`;
+    if (window.location.hash !== nextHash) {
+      window.history.pushState({}, "", nextHash);
+    }
+    commitRouteChange(nextRoute);
+    if (route === nextRoute) window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [commitRouteChange, route]);
+
   const hasSavedSubjectSelection = Boolean(
-    (subjectSelection?.modalSeen || currentUser.subjectSelectionModalSeen) &&
     (currentUserWithSubjectSelection.selectedSubjectCodes ?? []).length > 0,
   );
-  const canLoadMaterialData = !convexEnabled || isAdminForMaterialAccess || hasPaidPlan || hasSavedSubjectSelection;
+  const canLoadMaterialData = !convexEnabled || isAdminForMaterialAccess || hasSavedSubjectSelection;
 
   useEffect(() => {
     if (!convexEnabled) return undefined;
@@ -280,10 +364,17 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
   }, [convexEnabled, createMaterialDownload, createMaterialUpload, removeMaterialStorage]);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(window.location.hash.replace("#", "") || "landing");
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+    const syncRouteFromLocation = () => {
+      const nextRoute = window.location.hash.replace("#", "") || "landing";
+      commitRouteChange(nextRoute);
+    };
+    window.addEventListener("hashchange", syncRouteFromLocation);
+    window.addEventListener("popstate", syncRouteFromLocation);
+    return () => {
+      window.removeEventListener("hashchange", syncRouteFromLocation);
+      window.removeEventListener("popstate", syncRouteFromLocation);
+    };
+  }, [commitRouteChange]);
 
   useEffect(() => {
     saveJson(STORAGE_KEY, appState);
@@ -368,17 +459,15 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
     "quarter",
     "materials",
     "tools",
-    "comments",
+    "professors",
     "profile",
     ...(isAdminForMaterialAccess ? ["users", "payments"] : ["plans"]),
   ];
   const currentRoute = allowedRoutes.includes(route) ? route : (isAdminForMaterialAccess ? "users" : "landing");
   useEffect(() => {
-    window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }, [currentRoute]);
 
-  const activeSubjects = useMemo(() => subjects.filter((subject) => ["Cursando", "Planificada"].includes(subject.status)), []);
-  const nextActivity = activities[0];
   const materials = filterMaterials(appState.materials ?? [], materialSearch, materialFormat, materialLevel, materialSubject);
   const visibleLocalMaterials = materialSavedOnly ? materials.filter((material) => material.saved) : materials;
 
@@ -392,16 +481,24 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
       <>
       <AppShell
         currentRoute={currentRoute}
+        onNavigate={navigateToRoute}
         theme={theme}
         onThemeChange={onThemeChange}
         isAdmin={isAdminForMaterialAccess}
         pendingPaymentCount={pendingAdminPaymentCount ?? 0}
-        showPlanExpiration={hasPaidPlan && !isAdminForMaterialAccess}
-        planExpiresAt={planExpiresAt}
+        showSybitsBalance={showSybitsBalance}
+        sybitsBalance={entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
       />
       <main id="view-root" className="view-root is-mounted" tabIndex="-1">
         {currentRoute === "landing" && (
-          <LandingView activeSubjects={activeSubjects} materials={materials} nextActivity={nextActivity} activities={activities} />
+          <LandingView
+            currentUser={currentUserWithSubjectSelection}
+            sybitsBalance={entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
+            subjectUseBalance={entitlements?.subjectUseBalance ?? currentUserWithSubjectSelection.subjectUseBalance}
+            selectedSubjectCount={currentUserWithSubjectSelection.selectedSubjectCodes.length}
+            isCollaborator={isCollaborator}
+            isAdmin={isAdminForMaterialAccess}
+          />
         )}
         {currentRoute === "career" && (
           convexEnabled ? (
@@ -419,7 +516,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
             <FlowView flowPeriods={flowPeriods} flowStatuses={appState.flowStatuses} onStatusChange={updateFlowStatus} onPeriodStatusChange={updateFlowStatuses} />
           )
         )}
-        {currentRoute === "quarter" && <QuarterView currentUser={currentUserWithSubjectSelection} />}
+        {currentRoute === "quarter" && <QuarterView currentUser={currentUserWithSubjectSelection} entitlements={entitlements} />}
         {currentRoute === "materials" && (
           convexEnabled ? (
             <ConvexMaterialsSection
@@ -444,6 +541,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
             <MaterialsView
               materials={visibleLocalMaterials}
               subjects={subjects}
+              isAdminUser={isAdminForMaterialAccess}
               remoteStatus="Biblioteca disponible sin conexion"
               search={materialSearch}
               format={materialFormat}
@@ -471,7 +569,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
             )}
             currentPlan={currentUserWithSubjectSelection.plan}
             entitlements={entitlements}
-            toolsLocked={convexEnabled && !isAdminForMaterialAccess && currentUserWithSubjectSelection.plan === "free"}
+            toolsLocked={false}
             userEmail={currentUser.email}
             search={toolSearch}
             subject={toolSubject}
@@ -497,17 +595,9 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
         {currentRoute === "payments" && convexEnabled && isAdminForMaterialAccess && (
           <PaymentsView adminEmail={currentUser.email} />
         )}
-        {currentRoute === "comments" && (
-          convexEnabled ? (
-            <ConvexCommentsSection currentUser={currentUser} />
-          ) : (
-            <CommentsView
-              currentUser={currentUser}
-              comments={[]}
-              remoteStatus="Comentarios disponibles al conectar Convex"
-            />
-          )
-        )}
+        {currentRoute === "professors" && (convexEnabled
+          ? <ProfessorsView currentUser={currentUser} isAdmin={isAdminForMaterialAccess} />
+          : <section className="workspace"><div className="material-empty-state"><h2>Profesores no disponibles</h2><p>Conecta la base de datos para consultar profesores y enviar encuestas.</p></div></section>)}
         {currentRoute === "profile" && (
           convexEnabled ? (
             <ConvexProfileSection
@@ -577,7 +667,17 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmEditOpen, setConfirmEditOpen] = useState(false);
-  const limit = selectionState.limit ?? 7;
+  useEffect(() => {
+    document.documentElement.classList.add("subject-selection-modal-open");
+    document.body.classList.add("subject-selection-modal-open");
+    return () => {
+      document.documentElement.classList.remove("subject-selection-modal-open");
+      document.body.classList.remove("subject-selection-modal-open");
+    };
+  }, []);
+
+  const limit = selectionState.limit ?? 8;
+  const subjectUseBalance = Math.max(0, selectionState.subjectUseBalance ?? 0);
   const availableSubjects = selectionState.availableSubjects ?? [];
   const selectedSet = new Set(selectedCodes);
   const visibleSubjects = availableSubjects.filter((subject) => {
@@ -590,8 +690,8 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
   const selectedSubjects = selectedCodes
     .map((code) => availableSubjects.find((subject) => subject.code === code))
     .filter(Boolean);
-  const canEdit = !selectionState.modalSeen || (selectionState.editsRemaining ?? 0) > 0;
-  const isRequiredFirstSelection = !selectionState.modalSeen;
+  const isRequiredFirstSelection = (selectionState.selectedSubjectCodes ?? []).length === 0;
+  const canEdit = isRequiredFirstSelection || !selectionState.modalSeen || (selectionState.editsRemaining ?? 0) > 0;
   const selectionChanged = !sameStringSetLocal(selectedCodes, selectionState.selectedSubjectCodes ?? []);
   const periodEndLabel = selectionState.periodEnd
     ? new Date(selectionState.periodEnd).toLocaleDateString("es-VE", { day: "2-digit", month: "short", year: "numeric" })
@@ -654,12 +754,12 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
           <header>
             <div>
               <h2>Materias del trimestre</h2>
-              <span>{selectedCodes.length}/{limit} seleccionadas · {selectionState.editsRemaining ?? 0} ediciones restantes</span>
+              <span>{selectedCodes.length}/{limit} seleccionadas · {subjectUseBalance} usos de seguimiento disponibles</span>
             </div>
           </header>
           <form className="subject-selection-body" onSubmit={handleSubmit}>
             <p>
-              Escoge hasta {limit} materias de tus carreras. Solo verás materiales y herramientas de estas materias hasta {periodEndLabel}.
+              Escoge hasta {limit} materias de tus carreras. Esta selección no consume usos: cada uso se descuenta al activar el seguimiento de evaluaciones en Trimestre. Los usos sin gastar se conservan para próximos trimestres. Solo verás materiales y herramientas de estas materias hasta {periodEndLabel}.
             </p>
             {availableSubjects.length === 0 ? (
               <div className="subject-selection-empty">
@@ -713,7 +813,7 @@ function SubjectSelectionModal({ selectionState, onCancel, onGoToProfile, onSave
             <div className="profile-actions subject-selection-actions">
               <div className="subject-selection-reset-note">
                 <strong>Reinicio: {resetLabel}</strong>
-                <span>{selectionState.editsRemaining ?? 0} ediciones restantes · vuelve a 2 al reiniciar</span>
+                <span>El límite de 8 se reinicia cada trimestre; tus usos sin gastar se conservan.</span>
               </div>
               {!isRequiredFirstSelection && (
                 <button className="quiet-button" type="button" onClick={onCancel} disabled={busy}>
@@ -892,15 +992,16 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   const isLoadingFirstPage = canLoadMaterials && materialCatalog.status === "LoadingFirstPage" && allMaterialRows.length === 0;
   const isLoadingMore = false;
   const canAddMaterials =
-    access?.canAddMaterials === true ||
-    (access === undefined && ADMIN_EMAIL_FALLBACKS.includes(currentUser.email.toLowerCase()));
+    access?.canAddMaterials === true || isAdminUser || access?.userType === "collaborator";
+  const canManageMaterials = access?.canManageMaterials === true || isAdminUser;
+  const canAddProtectedMaterials = access?.canAddProtectedMaterials === true || isAdminUser;
 
   useEffect(() => {
-    if (!canLoadMaterials || !libraryState || (libraryState.statsReady && libraryState.searchIndexReady) || !canAddMaterials) return;
+    if (!canLoadMaterials || !libraryState || (libraryState.statsReady && libraryState.searchIndexReady) || !canManageMaterials) return;
     rebuildLibraryStats({ userEmail: currentUser.email }).catch((error) => {
       console.warn("No se pudieron inicializar los índices de biblioteca.", error);
     });
-  }, [canAddMaterials, canLoadMaterials, currentUser.email, libraryState, rebuildLibraryStats]);
+  }, [canManageMaterials, canLoadMaterials, currentUser.email, libraryState, rebuildLibraryStats]);
 
   useEffect(() => {
     if (subject === "Todas" || materialSubjects.length === 0) return;
@@ -908,8 +1009,13 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   }, [materialSubjects, onSubjectChange, subject]);
 
   async function addMaterial(material) {
-    if (!canAddMaterials) throw new Error("Solo administradores pueden agregar materiales.");
-    const image = await uploadMaterialImage(material.imageFile, currentUser.email);
+    if (!canAddMaterials) throw new Error("No tienes permiso para agregar materiales.");
+    if (!canAddProtectedMaterials && material.sourceType === "pdf") {
+      throw new Error("Los colaboradores solo pueden agregar materiales mediante links externos.");
+    }
+    const image = canAddProtectedMaterials
+      ? await uploadMaterialImage(material.imageFile, currentUser.email)
+      : null;
     const now = Date.now();
 
     if (material.sourceType === "drive" || material.sourceType === "youtube") {
@@ -998,8 +1104,9 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
 
   async function requestMaterialAccess(material) {
     const isAdmin = entitlements?.isAdmin || currentUser.userType === "admin";
+    const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator" || currentUser.userType === "collaborator";
     const isProMaterial = String(material.level ?? "").toLowerCase() === "pro";
-    if (isAdmin || !isProMaterial) return { allowed: true };
+    if (isAdmin || isCollaborator || !isProMaterial) return { allowed: true };
 
     const liveAccess = await convexClient.query(api.users.previewMaterialAccess, {
       email: currentUser.email,
@@ -1008,10 +1115,9 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
     if (!liveAccess.allowed) {
       return {
         allowed: false,
-        title: "Límite de materiales Pro alcanzado",
-        message: liveAccess.reason ?? "Tu plan actual no permite abrir este material Pro.",
-        actionLabel: "Ver planes",
-        onAction: () => { window.location.hash = "plans"; },
+        title: "Saldo de Sybits insuficiente",
+        message: liveAccess.reason ?? "No tienes Sybits suficientes para abrir este material Pro.",
+        showPlansAction: true,
       };
     }
 
@@ -1020,9 +1126,9 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
     return {
       allowed: false,
       needsConfirmation: true,
-      title: "Usar material Pro",
-      message: `${liveAccess.message} Te quedarán ${liveAccess.remainingAfterUse}.`,
-      confirmLabel: "Abrir material",
+      title: "Desbloquear material Pro",
+      message: `${liveAccess.message} Te quedarán ${liveAccess.balanceAfterUse} Sybits. El material permanecerá desbloqueado hasta el próximo reinicio del trimestre.`,
+      confirmLabel: `Pagar ${liveAccess.cost} Sybits`,
       onConfirm: async () => {
         await consumeMaterialAccess({ email: currentUser.email, documentId: material._id });
       },
@@ -1030,8 +1136,8 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   }
 
   function getMaterialAccessBadge(material) {
-    const plan = entitlements?.plan ?? currentUser.plan ?? "free";
     const isAdmin = entitlements?.isAdmin || currentUser.userType === "admin";
+    const isCollaborator = entitlements?.isCollaborator || entitlements?.userType === "collaborator" || currentUser.userType === "collaborator";
     const isProMaterial = String(material.level ?? "").toLowerCase() === "pro";
     if (!isProMaterial) {
       return {
@@ -1041,36 +1147,36 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
         className: "has-access-free",
       };
     }
-    if (isAdmin || plan !== "free") {
+    if (isAdmin || isCollaborator) {
       return {
         icon: "✓",
-        label: "Desbloqueado",
-        title: "Material Pro desbloqueado por tu plan.",
+        label: isAdmin ? "Desbloqueado" : "Incluido",
+        title: isAdmin ? "Material Pro disponible para el administrador." : "Material Pro incluido para colaboradores.",
         className: "has-access-unlocked",
       };
     }
     const usedIds = entitlements?.proMaterials?.usedIds ?? [];
-    const remaining = entitlements?.proMaterials?.remaining ?? 0;
+    const balance = entitlements?.sybitsBalance ?? currentUser.sybitsBalance ?? 0;
     if (usedIds.includes(String(material._id))) {
       return {
         icon: "✓",
-        label: `Desbloqueado · ${remaining} usos`,
-        title: `Ya usaste cupo para este material Pro este mes. Te quedan ${remaining} usos Pro.`,
+        label: "Desbloqueado",
+        title: "Ya pagaste este material con Sybits. Seguirá desbloqueado hasta el próximo reinicio del trimestre.",
         className: "has-access-unlocked",
       };
     }
-    if (remaining > 0) {
+    if (balance >= 15) {
       return {
         icon: "↯",
-        label: `${remaining} usos`,
-        title: `Material Pro. Te quedan ${remaining} usos para desbloquear materiales Pro este mes.`,
+        label: "15 Sybits",
+        title: "Desbloquea este material Pro por 15 Sybits. Quedará disponible hasta el próximo reinicio del trimestre.",
         className: "has-access-quota",
       };
     }
     return {
       icon: "⌁",
-      label: "0 usos",
-      title: "Ya usaste tus 3 materiales Pro de este mes. Mejora tu plan para desbloquear más.",
+      label: "15 Sybits",
+      title: `Necesitas 15 Sybits para desbloquear este material. Tu saldo es ${balance}.`,
       className: "has-access-locked",
     };
   }
@@ -1110,7 +1216,7 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   }
 
   async function editMaterial(updatedMaterial) {
-    if (!canAddMaterials) throw new Error("Solo administradores pueden editar materiales.");
+    if (!canManageMaterials) throw new Error("Solo administradores pueden editar materiales.");
     
     const originalMaterial = findMaterialRow(updatedMaterial._id, localRows, materialCatalog.results ?? []) || updatedMaterial;
     let replacedStoragePath = null;
@@ -1212,7 +1318,7 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
   }
 
   async function deleteMaterial(material) {
-    if (!canAddMaterials) throw new Error("Solo administradores pueden borrar materiales.");
+    if (!canManageMaterials) throw new Error("Solo administradores pueden borrar materiales.");
     removeMaterialEverywhere(material._id);
     adjustDisplayedFacets(material, -1);
     try {
@@ -1245,8 +1351,11 @@ function ConvexMaterialsSection({ currentUser, entitlements, canLoadMaterials = 
       subjects={materialSubjects}
       watermarkText={buildMaterialWatermark(currentUser)}
       viewerUserId={currentUser.email}
+      isAdminUser={isAdminUser}
       remoteStatus={!canLoadMaterials ? "Selecciona tus materias para cargar la biblioteca" : materialCatalog.status === "LoadingFirstPage" ? "Creando caché local" : ""}
       canAddMaterial={canAddMaterials}
+      canManageMaterials={canManageMaterials}
+      canAddProtectedPdf={canAddProtectedMaterials}
       search={search}
       format={format}
       level={level}
@@ -1503,11 +1612,15 @@ function ConvexUserProfileSync({ currentUser, onUserUpdate }) {
   const remoteProfile = useQuery(api.users.getProfile, currentUser?.email ? { email: currentUser.email } : "skip");
 
   useEffect(() => {
-    if (!currentUser?.email || !remoteProfile?.pendingCreation) return;
+    if (!currentUser?.email || !remoteProfile) return;
+    const needsProfile = remoteProfile.pendingCreation;
+    const needsSybitsInitialization = typeof remoteProfile.sybitsInitializedAt !== "number";
+    const needsSubjectUsesInitialization = typeof remoteProfile.subjectUsesInitializedAt !== "number";
+    if (!needsProfile && !needsSybitsInitialization && !needsSubjectUsesInitialization) return;
     ensureProfile(toProfileArgs(currentUser)).catch((error) => {
       console.warn("No se pudo preparar el perfil del usuario.", error);
     });
-  }, [currentUser, ensureProfile, remoteProfile?.pendingCreation]);
+  }, [currentUser, ensureProfile, remoteProfile?.pendingCreation, remoteProfile?.sybitsInitializedAt, remoteProfile?.subjectUsesInitializedAt]);
 
   useEffect(() => {
     if (!remoteProfile) return;
@@ -1519,6 +1632,8 @@ function ConvexUserProfileSync({ currentUser, onUserUpdate }) {
         phone: remoteProfile.phone,
         careers: remoteProfile.careers,
         plan: remoteProfile.plan,
+        sybitsBalance: remoteProfile.sybitsBalance,
+        subjectUseBalance: remoteProfile.subjectUseBalance,
       }).filter(([, value]) => value !== undefined && value !== null && value !== ""),
     );
     const changed = Object.entries(remoteFields).some(([field, value]) =>
@@ -1530,74 +1645,6 @@ function ConvexUserProfileSync({ currentUser, onUserUpdate }) {
   }, [currentUser, onUserUpdate, remoteProfile]);
 
   return null;
-}
-
-function ConvexCommentsSection({ currentUser }) {
-  const comments = useQuery(api.comments.list, { userEmail: currentUser.email }) ?? [];
-  const access = useQuery(api.users.getAccess, { email: currentUser.email });
-  const canModerate = access?.userType === "admin";
-  const postingCooldown = useQuery(api.comments.getPostingCooldown, { userEmail: currentUser.email });
-  const reports = useQuery(api.comments.listReports, canModerate ? { adminEmail: currentUser.email } : "skip") ?? [];
-  const createComment = useMutation(api.comments.create);
-  const toggleLike = useMutation(api.comments.toggleLike);
-  const updateComment = useMutation(api.comments.update);
-  const removeComment = useMutation(api.comments.remove);
-  const reportComment = useMutation(api.comments.report);
-  const resolveReport = useMutation(api.comments.resolveReport);
-
-  async function addComment(comment) {
-    await createComment({
-      body: comment.body,
-      parentId: comment.parentId,
-      userEmail: currentUser.email,
-    });
-  }
-
-  async function toggleCommentLike(comment) {
-    await toggleLike({ id: comment._id, userEmail: currentUser.email });
-  }
-
-  async function editComment(comment) {
-    await updateComment({ id: comment._id, body: comment.body, userEmail: currentUser.email });
-  }
-
-  async function deleteComment(comment) {
-    await removeComment({ id: comment._id, userEmail: currentUser.email });
-  }
-
-  async function submitReport(report) {
-    await reportComment({
-      id: report.comment._id,
-      userEmail: currentUser.email,
-      reason: report.reason,
-      details: report.details,
-    });
-  }
-
-  async function resolveCommentReport(report) {
-    await resolveReport({
-      commentId: report.comment._id,
-      adminEmail: currentUser.email,
-      action: report.action,
-    });
-  }
-
-  return (
-    <CommentsView
-      comments={comments}
-      currentUser={currentUser}
-      canModerate={canModerate}
-      postingCooldown={postingCooldown}
-      reports={reports}
-      remoteStatus=""
-      onCreateComment={addComment}
-      onToggleLike={toggleCommentLike}
-      onEditComment={editComment}
-      onDeleteComment={deleteComment}
-      onReportComment={submitReport}
-      onResolveReport={resolveCommentReport}
-    />
-  );
 }
 
 function fromConvexDocument(row) {
@@ -1683,7 +1730,12 @@ function getSharedStatusUpdates(sourceFlow, targetFlow, changes) {
   changes.forEach(({ courseCode, status }) => {
     const source = sourceCourses.find((course) => `COURSE::${course.id}` === courseCode);
     if (!source) return;
-    if (source.code === "FGE" && sourceFlow?.id !== targetFlow?.id) return;
+    if (source.code === "FGE") {
+      if (sourceFlow?.id !== targetFlow?.id) return;
+      const matchingSlot = targetCourses.find((course) => course.id === source.id);
+      if (matchingSlot) updates[`COURSE::${matchingSlot.id}`] = status;
+      return;
+    }
     targetCourses.forEach((course) => {
       if (normalizeSharedCourseName(course.name) === normalizeSharedCourseName(source.name)) {
         updates[`COURSE::${course.id}`] = status;
@@ -1704,15 +1756,11 @@ function normalizeSharedCourseName(value) {
 }
 
 function getSelectedSubjectCodeSet(user, canSeeAll = false) {
-  if (canSeeAll || user?.userType === "admin" || canUserSeeAllCareerSubjects(user)) return null;
+  if (canSeeAll || user?.userType === "admin") return null;
   const selectedSubjectCodes = Array.isArray(user?.selectedSubjectCodes)
     ? user.selectedSubjectCodes.filter(Boolean)
     : [];
-  return selectedSubjectCodes.length ? new Set(selectedSubjectCodes) : null;
-}
-
-function canUserSeeAllCareerSubjects(user) {
-  return ["pro", "excellence"].includes(String(user?.plan ?? "").toLowerCase());
+  return new Set(selectedSubjectCodes);
 }
 
 function sameStringSetLocal(left = [], right = []) {
@@ -1783,7 +1831,7 @@ function ConvexFlowSection({ currentUser, canLoadMaterials = true, canSeeAllCare
   const setPeriodStatuses = useMutation(api.flows.setPeriodStatuses);
   const setDifficultyRating = useMutation(api.flows.setDifficultyRating);
   const [optimisticStatuses, setOptimisticStatuses] = useState({});
-  const [optimisticDifficultyRatings, setOptimisticDifficultyRatings] = useState({});
+  const [difficultyRatingOverrides, setDifficultyRatingOverrides] = useState({});
   const [difficultyRatingError, setDifficultyRatingError] = useState("");
   const [flowStatusError, setFlowStatusError] = useState("");
   const isAdminUser = access?.userType === "admin" || (access === undefined && ADMIN_EMAIL_FALLBACKS.includes(currentUser.email.toLowerCase()));
@@ -1816,10 +1864,30 @@ function ConvexFlowSection({ currentUser, canLoadMaterials = true, canSeeAllCare
     setOptimisticStatuses(flowData.statuses);
   }, [flowData?.id, flowData?.statuses]);
 
+  const difficultyRatings = useMemo(() => {
+    const prefix = `${career}::`;
+    const overrides = Object.fromEntries(Object.entries(difficultyRatingOverrides)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, stars]) => [key.slice(prefix.length), stars]));
+    return { ...(flowData?.difficultyRatings ?? {}), ...overrides };
+  }, [career, difficultyRatingOverrides, flowData?.difficultyRatings]);
+
+  // Only live Convex data can confirm an edit; the local cache may still hold the optimistic value.
   useEffect(() => {
-    if (!flowData) return;
-    setOptimisticDifficultyRatings(flowData.difficultyRatings ?? {});
-  }, [flowData?.id, flowData?.difficultyRatings]);
+    if (!flowData || isFromCache) return;
+    const prefix = `${career}::`;
+    setDifficultyRatingOverrides((current) => {
+      let next = current;
+      for (const [key, stars] of Object.entries(current)) {
+        if (!key.startsWith(prefix)) continue;
+        const courseCode = key.slice(prefix.length);
+        if ((flowData.difficultyRatings?.[courseCode] ?? 0) !== stars) continue;
+        if (next === current) next = { ...current };
+        delete next[key];
+      }
+      return next;
+    });
+  }, [career, flowData?.id, flowData?.difficultyRatings, isFromCache]);
 
   useEffect(() => {
     if (!flowData?.statuses) return;
@@ -1887,12 +1955,14 @@ function ConvexFlowSection({ currentUser, canLoadMaterials = true, canSeeAllCare
 
   async function updateDifficultyRating(courseCode, stars) {
     if (!isAdminUser) return;
-    const previousRatings = optimisticDifficultyRatings;
+    const previousRatings = difficultyRatings;
+    const previousRating = previousRatings[courseCode] ?? 0;
+    const overrideKey = `${career}::${courseCode}`;
     const nextRatings = { ...previousRatings };
     if (stars === 0) delete nextRatings[courseCode];
     else nextRatings[courseCode] = stars;
     const flowArgs = { career, userEmail: currentUser.email };
-    setOptimisticDifficultyRatings(nextRatings);
+    setDifficultyRatingOverrides((current) => ({ ...current, [overrideKey]: stars }));
     setDifficultyRatingError("");
     const cachedFlow = readConvexCache("flows.getFlow", flowArgs, { allowStale: true, fallback: null }) ?? flowData;
     if (cachedFlow) {
@@ -1905,10 +1975,19 @@ function ConvexFlowSection({ currentUser, canLoadMaterials = true, canSeeAllCare
       if (result?.changed !== false) clearConvexCache("flows.listCourses");
       console.info(`[Synapse flujograma] Dificultad ${courseCode}: solicitud ${formatApproxBytes(estimateJsonBytes(payload))}, respuesta ${formatApproxBytes(estimateJsonBytes(result))}.`);
     } catch (error) {
-      setOptimisticDifficultyRatings(previousRatings);
+      setDifficultyRatingOverrides((current) => {
+        const next = { ...current };
+        if (previousRating === 0) delete next[overrideKey];
+        else next[overrideKey] = previousRating;
+        return next;
+      });
       setDifficultyRatingError(error?.message ?? "No se pudo guardar la dificultad de la materia.");
-      if (cachedFlow) {
-        writeConvexCache("flows.getFlow", flowArgs, { ...cachedFlow, difficultyRatings: previousRatings }, { version: getConvexCacheMeta("flows.getFlow", flowArgs)?.version });
+      const latestCachedFlow = readConvexCache("flows.getFlow", flowArgs, { allowStale: true, fallback: cachedFlow });
+      if (latestCachedFlow) {
+        const restoredRatings = { ...(latestCachedFlow.difficultyRatings ?? {}) };
+        if (previousRating === 0) delete restoredRatings[courseCode];
+        else restoredRatings[courseCode] = previousRating;
+        writeConvexCache("flows.getFlow", flowArgs, { ...latestCachedFlow, difficultyRatings: restoredRatings }, { version: getConvexCacheMeta("flows.getFlow", flowArgs)?.version });
       }
     }
   }
@@ -1931,7 +2010,7 @@ function ConvexFlowSection({ currentUser, canLoadMaterials = true, canSeeAllCare
     <FlowView
       flowPeriods={flowData.periods}
       flowStatuses={optimisticStatuses}
-      difficultyRatings={optimisticDifficultyRatings}
+      difficultyRatings={difficultyRatings}
       isAdmin={isAdminUser}
       flowProgram={flowData}
       materials={flowMaterials}

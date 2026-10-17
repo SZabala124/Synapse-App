@@ -88,7 +88,6 @@ export const resetBatch = internalMutation({
         careerSelectionPeriodStart: term.startedAt,
         careerSelectionPeriodEnd: term.resetAt,
         careerSelectionUpdatedAt: Date.now(),
-        ...((user.plan ?? "free") === "free" ? {
         selectedSubjectCodes: [],
         subjectSelectionModalSeen: false,
         subjectSelectionEditsRemaining: 2,
@@ -96,9 +95,12 @@ export const resetBatch = internalMutation({
         subjectSelectionPeriodEnd: term.resetAt,
         subjectSelectionUpdatedAt: Date.now(),
         proMaterialUses: [],
+        proMaterialAccessVersion: 1,
         proMaterialPeriodStart: term.startedAt,
-        proMaterialPeriodEnd: term.startedAt + 30 * 24 * 60 * 60 * 1000,
-        } : {}),
+        proMaterialPeriodEnd: term.resetAt,
+        toolUses: [],
+        toolUsePeriodStart: term.startedAt,
+        toolUsePeriodEnd: term.resetAt,
       });
       processed++;
     }

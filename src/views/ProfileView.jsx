@@ -129,16 +129,23 @@ export function ProfileView({ currentUser, profile, subjectSelection, pendingPay
                   {referralCopied ? "Copiado" : "Copiar"}
                 </button>
               </div>
-              <small className="profile-referral-description">{referralRewardDescription(mergedProfile.plan)}</small>
-              {mergedProfile.nextPaymentDiscountPercent > 0 && (
-                <small className="profile-referral-reward">Tienes {mergedProfile.nextPaymentDiscountPercent}% de descuento acumulado. Se aplica hasta 100% por pago y el excedente queda para el siguiente.</small>
-              )}
+              <small className="profile-referral-description">{referralRewardDescription()}</small>
+              {Object.entries(mergedProfile.legacyReferralDiscounts ?? {}).map(([target, percent]) => (
+                <small className="profile-referral-reward" key={`legacy-${target}`}>
+                  Tienes {percent}% pendiente para tu próximo {formatDiscountTarget(target)}.
+                </small>
+              ))}
+              {(mergedProfile.nextPaymentDiscounts ?? []).map((discount) => (
+                <small className="profile-referral-reward" key={discount.target}>
+                  Tienes {discount.percent}% para tu próximo {formatDiscountTarget(discount.target)}.
+                </small>
+              ))}
             </div>
             {pendingPayment && (
               <div className="profile-payment-pending">
                 <small>Pago pendiente</small>
                 <strong>{formatPaymentPlan(pendingPayment)} · Bs {formatBs(pendingPayment.amountBs)}</strong>
-                <span>Tu solicitud será revisada por un admin. Cualquier cosa, escribe al 0424-232-7486.</span>
+                <span>{formatPendingPaymentDetails(pendingPayment)} Tu solicitud será revisada por un admin. Cualquier cosa, escribe al 0424-232-7486.</span>
               </div>
             )}
           </div>
@@ -327,10 +334,14 @@ function formatCareerSelectionMeta(profile) {
   return `${remaining} cambio${remaining === 1 ? "" : "s"} restante${remaining === 1 ? "" : "s"} este trimestre`;
 }
 
-function referralRewardDescription(plan) {
-  if (plan === "excellence") return "Con Excellence recibes 10% de descuento en tu próximo pago por cada referido aprobado.";
-  if (plan === "pro") return "Con Pro recibes 7% de descuento en tu próximo pago por cada referido aprobado.";
-  return "Con el plan Gratis recibes 1 uso adicional de material Pro durante este mes por cada referido aprobado.";
+function referralRewardDescription() {
+  return "Recibes 7% de descuento en el mismo tipo de paquete o plan que compró tu referido, después de que el admin apruebe su pago.";
+}
+
+function formatDiscountTarget(target) {
+  const [kind, id] = String(target ?? "").split(":");
+  const packages = { basic: "paquete Basic", pro: "paquete Pro", premium: "paquete Premium", excellence: "paquete Excellence", master: "paquete Master" };
+  return kind === "subscription" ? `plan ${id}` : packages[id] ?? "paquete";
 }
 
 function isCareerSelectionLocked(profile) {
@@ -353,15 +364,28 @@ function buildSubjectSelectionItems(selection) {
 
 function formatUserPlan(profile) {
   if (profile?.userType === "admin") return "Admin";
-  if (profile?.plan === "excellence") return "Excellence";
-  if (profile?.plan === "pro") return "Pro";
-  return "Gratis";
+  if (profile?.userType === "collaborator") return "Colaborador";
+  if (profile?.userType === "blocked") return "Bloqueado";
+  return "Estudiante";
 }
 
 function formatPaymentPlan(payment) {
+  if (payment?.packageId) {
+    const packageName = ({ basic: "Basic", pro: "Pro", premium: "Premium", excellence: "Excellence", master: "Master" })[payment.packageId];
+    return `Paquete ${packageName ?? "Synapse"}`;
+  }
   const plan = payment?.plan === "excellence" ? "Excellence" : "Pro";
   const period = payment?.billingPeriod === "bimonthly" ? "bimensual" : payment?.billingPeriod === "quarterly" ? "trimestral" : "mensual";
   return `${plan} ${period}`;
+}
+
+function formatPendingPaymentDetails(payment) {
+  if (payment?.packageId) {
+    const sybits = Number(payment.sybitsAmount ?? 0).toLocaleString("es-VE");
+    const subjectUses = Number(payment.subjectUseAmount ?? 0).toLocaleString("es-VE");
+    return `Este paquete añade ${sybits} Sybits y ${subjectUses} usos de seguimiento. `;
+  }
+  return "Tu solicitud de plan está pendiente. ";
 }
 
 function formatBs(value) {

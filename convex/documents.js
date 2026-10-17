@@ -1,9 +1,8 @@
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { mutation, query } from "./_generated/server";
-import { assertAdmin, resolveActivePlan } from "./users";
+import { assertAdmin, isAdmin, resolveActivePlan } from "./users";
 import { requireAuthenticatedEmail } from "./security";
-import { flowPrograms } from "./flowData";
 
 const MATERIALS_CANDIDATE_PAGE_SIZE = 6;
 const LIBRARY_STATE_KEY = "materials";
@@ -802,26 +801,11 @@ async function resolveViewer(ctx, claimedEmail) {
 function allowedSubjectCodesForUser(userProfile) {
   if (userProfile?.userType === "admin") return null;
   if (!userProfile?.careers?.length) return new Set();
-  if (userProfile?.plan === "pro" || userProfile?.plan === "excellence") {
-    return subjectCodesForCareers(userProfile.careers);
-  }
   const subjectSelectionActive = !userProfile.subjectSelectionPeriodEnd || userProfile.subjectSelectionPeriodEnd > Date.now();
   if (subjectSelectionActive && Array.isArray(userProfile.selectedSubjectCodes) && userProfile.selectedSubjectCodes.length > 0) {
     return new Set(userProfile.selectedSubjectCodes.filter(Boolean));
   }
   return new Set();
-}
-
-function subjectCodesForCareers(careers) {
-  const selectedCareers = new Set(Array.isArray(careers) ? careers.filter(Boolean) : []);
-  const codes = new Set();
-  for (const program of flowPrograms) {
-    if (!selectedCareers.has(program.id)) continue;
-    for (const period of program.periods) {
-      for (const course of period) codes.add(course.code);
-    }
-  }
-  return codes;
 }
 
 export const create = mutation({
@@ -845,15 +829,34 @@ export const create = mutation({
     metadata: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    await assertAdmin(ctx, args.userEmail);
+    const { email, profile } = await resolveViewer(ctx, args.userEmail);
+    const admin = await isAdmin(ctx, email);
+    const collaborator = profile?.userType === "collaborator";
+    if (!admin && !collaborator) {
+      throw new Error("No tienes permiso para agregar materiales.");
+    }
+    if (!admin && collaborator) {
+      const externalUrl = String(args.externalUrl ?? "").trim();
+      let validExternalUrl = false;
+      try {
+        const parsedUrl = new URL(externalUrl);
+        validExternalUrl = parsedUrl.protocol === "https:" || parsedUrl.protocol === "http:";
+      } catch {
+        validExternalUrl = false;
+      }
+      if (!validExternalUrl || args.storagePath || args.storageBucket || args.fileName || args.mimeType || args.fileSize
+        || args.imageStoragePath || args.imageStorageBucket || args.imageFileName) {
+        throw new Error("Los colaboradores solo pueden agregar materiales mediante un link externo, no PDF protegidos.");
+      }
+    }
     const now = Date.now();
-    const { userEmail, ...document } = args;
+    const { userEmail: _claimedEmail, ...document } = args;
     const id = await ctx.db.insert("documents", {
       ...document,
       searchTitle: normalizeSearchText(document.title),
       saved: false,
       viewCount: 0,
-      ownerId: userEmail,
+      ownerId: email,
       createdAt: now,
       updatedAt: now,
     });

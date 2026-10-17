@@ -26,7 +26,7 @@ function keyboardGuardStorageKey(userId) {
 }
 
 function readKeyboardGuard(storageKey) {
-  const empty = { presses: [], lockedUntil: 0, escalationUntil: 0 };
+  const empty = { presses: [], switches: [], lockedUntil: 0, escalationUntil: 0 };
   try {
     const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
     if (!saved || typeof saved !== "object") return empty;
@@ -38,7 +38,10 @@ function readKeyboardGuard(storageKey) {
     const presses = Array.isArray(saved.presses)
       ? saved.presses.filter((timestamp) => Number.isFinite(timestamp) && now - timestamp < KEYBOARD_PRESS_WINDOW_MS)
       : [];
-    return { ...empty, presses };
+    const switches = Array.isArray(saved.switches)
+      ? saved.switches.filter((timestamp) => Number.isFinite(timestamp) && now - timestamp < KEYBOARD_PRESS_WINDOW_MS)
+      : [];
+    return { ...empty, presses, switches };
   } catch {
     return empty;
   }
@@ -62,6 +65,8 @@ export function MaterialsView({
   sort = "Recientes",
   savedOnly = false,
   canAddMaterial = false,
+  canManageMaterials = false,
+  canAddProtectedPdf = false,
   onSearchChange,
   onFormatChange,
   onLevelChange,
@@ -79,6 +84,7 @@ export function MaterialsView({
   getMaterialAccessBadge,
   watermarkText = "",
   viewerUserId = "anonymous",
+  isAdminUser = false,
   countMaterials = materials,
   countStats = null,
   hasMore = false,
@@ -140,7 +146,7 @@ export function MaterialsView({
     return () => {
       document.body.style.overflow = "";
     };
-  }, [uploadOpen, viewerMaterial, editingMaterial]);
+  }, [uploadOpen, viewerMaterial, editingMaterial, accessPrompt]);
 
   useEffect(() => {
     if (!hasMore || !onLoadMore || !loadMoreRef.current) {
@@ -175,12 +181,29 @@ export function MaterialsView({
   async function openMaterial(material, displaySubject) {
     if (!material.storagePath && !material.externalUrl) return;
     const access = await onBeforeOpenMaterial?.(material);
+    const materialForViewer = {
+      ...material,
+      displaySubject,
+      displaySubjects: materialSubjectIds(material).map((id) => subjectName(subjects, id)),
+    };
+    if (access?.needsConfirmation) {
+      setViewerMaterial(materialForViewer);
+      setAccessPrompt({ ...access, material: materialForViewer });
+      return;
+    }
     if (access && !access.allowed) {
-      setAccessPrompt({ ...access, material: { ...material, displaySubject } });
+      setAccessPrompt({ ...access, material: materialForViewer });
       return;
     }
     onMaterialOpen?.(material);
-    setViewerMaterial({ ...material, displaySubject });
+    setViewerMaterial(materialForViewer);
+  }
+
+  async function confirmProMaterialAccess() {
+    if (!accessPrompt?.needsConfirmation) return;
+    await accessPrompt.onConfirm?.();
+    onMaterialOpen?.(accessPrompt.material);
+    setAccessPrompt(null);
   }
 
   function openMaterialFromKeyboard(event, material, displaySubject) {
@@ -348,7 +371,7 @@ export function MaterialsView({
               </div>
             </div>
             <div className="material-actions">
-              {canAddMaterial && (
+              {canManageMaterials && (
                 <button className="small-action" type="button" onClick={(event) => {
                   event.stopPropagation();
                   setEditingMaterial(material);
@@ -381,7 +404,7 @@ export function MaterialsView({
       </section>
 
       {uploadOpen && createPortal(
-        <UploadMaterialModal subjects={subjects} onClose={() => setUploadOpen(false)} onSubmit={onAddMaterial} />,
+        <UploadMaterialModal subjects={subjects} canAddProtectedPdf={canAddProtectedPdf} onClose={() => setUploadOpen(false)} onSubmit={onAddMaterial} />,
         document.body,
       )}
       {editingMaterial && createPortal(
@@ -397,26 +420,22 @@ export function MaterialsView({
       {viewerMaterial && createPortal(
         <MaterialViewerModal
           material={viewerMaterial}
-          onClose={() => setViewerMaterial(null)}
+          onClose={() => { setViewerMaterial(null); setAccessPrompt(null); }}
           onRate={(rating) => onRateMaterial?.(viewerMaterial, rating)}
           onClearRating={() => onClearMaterialRating?.(viewerMaterial)}
           watermarkText={watermarkText}
           viewerUserId={viewerUserId}
+          isAdminUser={isAdminUser}
+          accessPrompt={accessPrompt?.needsConfirmation ? accessPrompt : null}
+          onConfirmAccess={confirmProMaterialAccess}
         />,
         document.body,
       )}
-      {accessPrompt && createPortal(
+      {accessPrompt && !accessPrompt.needsConfirmation && createPortal(
         <FeatureLimitModal
           prompt={accessPrompt}
           onClose={() => setAccessPrompt(null)}
           onContinue={async () => {
-            if (accessPrompt.needsConfirmation) {
-              await accessPrompt.onConfirm?.();
-              onMaterialOpen?.(accessPrompt.material);
-              setViewerMaterial(accessPrompt.material);
-              setAccessPrompt(null);
-              return;
-            }
             accessPrompt.onAction?.();
             setAccessPrompt(null);
           }}
@@ -453,9 +472,16 @@ function FeatureLimitModal({ prompt, onClose, onContinue }) {
         </div>
         <footer className="feature-limit-actions">
           <button className="secondary-action" type="button" onClick={onClose} disabled={busy}>Cancelar</button>
-          <button className="primary-action" type="button" onClick={handleContinue} disabled={busy}>
-            {busy ? "Procesando..." : prompt.confirmLabel ?? prompt.actionLabel ?? "Continuar"}
-          </button>
+          {prompt.showPlansAction && (
+            <a className="primary-action feature-limit-plans-link" href="#plans" onClick={onClose}>
+              Ver planes
+            </a>
+          )}
+          {!prompt.showPlansAction && (
+            <button className="primary-action" type="button" onClick={handleContinue} disabled={busy}>
+              {busy ? "Procesando..." : prompt.confirmLabel ?? prompt.actionLabel ?? "Continuar"}
+            </button>
+          )}
         </footer>
       </section>
     </div>
@@ -932,10 +958,10 @@ function EditMaterialModal({ material, subjects, onClose, onSubmit, onDelete }) 
   );
 }
 
-function UploadMaterialModal({ subjects, onClose, onSubmit }) {
+function UploadMaterialModal({ subjects, canAddProtectedPdf, onClose, onSubmit }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sourceType, setSourceType] = useState("pdf");
+  const [sourceType, setSourceType] = useState(canAddProtectedPdf ? "pdf" : "drive");
   const [format, setFormat] = useState(MATERIAL_FORMAT_OPTIONS[0]);
   const [subjectSearch, setSubjectSearch] = useState("");
   const [selectedSubjectIds, setSelectedSubjectIds] = useState(() => subjects[0]?.id ? [subjects[0].id] : []);
@@ -1005,7 +1031,7 @@ function UploadMaterialModal({ subjects, onClose, onSubmit }) {
         <header>
           <div>
             <h2>Agregar material</h2>
-            <span>PDF protegido o link externo</span>
+            <span>{canAddProtectedPdf ? "PDF protegido o link externo" : "Solo links externos; no se permiten PDF protegidos"}</span>
           </div>
           <button className="quiet-button" type="button" onClick={onClose}>Cerrar</button>
         </header>
@@ -1020,7 +1046,7 @@ function UploadMaterialModal({ subjects, onClose, onSubmit }) {
                 if (nextSourceType === "youtube") setFormat("Video");
                 if (nextSourceType === "pdf" && format === "Video") setFormat(MATERIAL_FORMAT_OPTIONS[0]);
               }}>
-                <option value="pdf">PDF protegido</option>
+                {canAddProtectedPdf && <option value="pdf">PDF protegido</option>}
                 <option value="drive">Link de Drive</option>
                 <option value="youtube">Video de YouTube</option>
               </select></label>
@@ -1052,7 +1078,7 @@ function UploadMaterialModal({ subjects, onClose, onSubmit }) {
               ) : (
                 <label>Link de Drive<input name="externalUrl" type="url" placeholder="https://drive.google.com/..." required /></label>
               )}
-              <label>Imagen opcional<input name="imageFile" type="file" accept="image/*" /></label>
+              {canAddProtectedPdf && <label>Imagen opcional<input name="imageFile" type="file" accept="image/*" /></label>}
               <p>{sourceType === "pdf" ? "El PDF se abrira dentro de Synapse con acceso protegido." : sourceType === "youtube" ? "El video se reproducira dentro de Synapse sin salir de la pagina." : "El link se mostrara dentro de Synapse antes de salir a Drive."}</p>
             </div>
             <button className="primary-action form-submit material-upload-submit" type="submit" disabled={busy}>{busy ? "Guardando..." : "Guardar material"}</button>
@@ -1110,10 +1136,12 @@ function SubjectMultiPicker({
   );
 }
 
-export function MaterialViewerModal({ material, onClose, onRate, onClearRating, watermarkText = "", viewerUserId = "anonymous" }) {
+export function MaterialViewerModal({ material, onClose, onRate, onClearRating, watermarkText = "", viewerUserId = "anonymous", isAdminUser = false, accessPrompt = null, onConfirmAccess }) {
   const [pdfBlob, setPdfBlob] = useState(null);
   const [imageUrl, setImageUrl] = useState("");
   const [error, setError] = useState("");
+  const [accessBusy, setAccessBusy] = useState(false);
+  const [accessError, setAccessError] = useState("");
   const [requiresPlanUpgrade, setRequiresPlanUpgrade] = useState(false);
   const [zoom, setZoom] = useState(() => {
     if (typeof window === "undefined") return 100;
@@ -1133,6 +1161,7 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
   const privacyShieldTimerRef = useRef(null);
   const keyboardGuardRef = useRef(keyboardGuard);
   const lastKeyboardActivationRef = useRef(0);
+  const lastSwitchActivationRef = useRef(0);
   const youtubeEmbedUrl = getYouTubeEmbedUrl(material.externalUrl);
   const isProtectedPdf = !material.externalUrl;
   const isProMaterial = String(material.level ?? "").toLowerCase() === "pro";
@@ -1149,12 +1178,14 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
   }
 
   useEffect(() => {
+    if (isAdminUser) return undefined;
     const nextGuard = readKeyboardGuard(keyboardGuardKey);
     keyboardGuardRef.current = nextGuard;
     setKeyboardGuard(nextGuard);
-  }, [keyboardGuardKey]);
+  }, [isAdminUser, keyboardGuardKey]);
 
   useEffect(() => {
+    if (isAdminUser) return undefined;
     const handleStorage = (event) => {
       if (event.key !== keyboardGuardKey) return;
       const nextGuard = readKeyboardGuard(keyboardGuardKey);
@@ -1164,25 +1195,25 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
     };
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
-  }, [keyboardGuardKey]);
+  }, [isAdminUser, keyboardGuardKey]);
 
   useEffect(() => {
-    if (!keyboardGuard.lockedUntil && !keyboardGuard.escalationUntil) return undefined;
+    if (isAdminUser || (!keyboardGuard.lockedUntil && !keyboardGuard.escalationUntil)) return undefined;
     const timer = window.setInterval(() => {
       const now = Date.now();
       setGuardClock(now);
       const current = keyboardGuardRef.current;
       if (current.lockedUntil && current.lockedUntil <= now) {
         const nextGuard = current.escalationUntil > now
-          ? { presses: [], lockedUntil: 0, escalationUntil: current.escalationUntil }
-          : { presses: [], lockedUntil: 0, escalationUntil: 0 };
+          ? { presses: [], switches: [], lockedUntil: 0, escalationUntil: current.escalationUntil }
+          : { presses: [], switches: [], lockedUntil: 0, escalationUntil: 0 };
         saveKeyboardGuard(nextGuard);
       } else if (!current.lockedUntil && current.escalationUntil && current.escalationUntil <= now) {
-        saveKeyboardGuard({ presses: [], lockedUntil: 0, escalationUntil: 0 });
+        saveKeyboardGuard({ presses: [], switches: [], lockedUntil: 0, escalationUntil: 0 });
       }
     }, 500);
     return () => window.clearInterval(timer);
-  }, [keyboardGuard.lockedUntil, keyboardGuard.escalationUntil]);
+  }, [isAdminUser, keyboardGuard.lockedUntil, keyboardGuard.escalationUntil]);
 
   async function handleRate(rating) {
     setRatingSummary((current) => localRatingPatch(current, selectedRating, rating));
@@ -1197,9 +1228,10 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
   }
 
   useEffect(() => {
-    if (material.externalUrl) return;
+    if (material.externalUrl || accessPrompt) return;
     let cancelled = false;
     setPdfBlob(null);
+    setError("");
     getMaterialPdfBlob(material.storagePath)
       .then((blob) => {
         if (!cancelled) setPdfBlob(blob);
@@ -1213,30 +1245,47 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
     return () => {
       cancelled = true;
     };
-  }, [material.externalUrl, material.storagePath]);
+  }, [accessPrompt, material.externalUrl, material.storagePath]);
+
+  async function confirmAccess() {
+    setAccessBusy(true);
+    setAccessError("");
+    try {
+      await onConfirmAccess?.();
+    } catch (confirmError) {
+      setAccessError(confirmError?.message ?? "No se pudo habilitar el material.");
+    } finally {
+      setAccessBusy(false);
+    }
+  }
 
   useEffect(() => {
-    if (!isProtectedPdf || !isProMaterial) return undefined;
+    if (isAdminUser || !isProtectedPdf || !isProMaterial || accessPrompt) return undefined;
 
-    function showPrivacyShield(duration = 0, countActivation = false) {
+    function showPrivacyShield(duration = 0, countActivation = false, activationKind = "keyboard") {
       const now = Date.now();
       if (countActivation) {
-        lastKeyboardActivationRef.current = now;
+        const activationKey = activationKind === "switch" ? "switches" : "presses";
+        const lastActivationRef = activationKind === "switch" ? lastSwitchActivationRef : lastKeyboardActivationRef;
+        const isDuplicateSwitch = activationKind === "switch"
+          && now - lastActivationRef.current < KEYBOARD_ACTIVATION_DEDUPE_MS;
+        if (!isDuplicateSwitch) lastActivationRef.current = now;
         const currentGuard = keyboardGuardRef.current;
-        if (currentGuard.lockedUntil <= now) {
-          const recentPresses = currentGuard.presses.filter((timestamp) => now - timestamp < KEYBOARD_PRESS_WINDOW_MS);
-          recentPresses.push(now);
-          if (recentPresses.length >= 3) {
+        if (!isDuplicateSwitch && currentGuard.lockedUntil <= now) {
+          const recentActivations = currentGuard[activationKey].filter((timestamp) => now - timestamp < KEYBOARD_PRESS_WINDOW_MS);
+          recentActivations.push(now);
+          if (recentActivations.length >= 3) {
             const isRepeatOffense = currentGuard.escalationUntil > now;
             const lockDuration = isRepeatOffense ? REPEAT_KEYBOARD_LOCK_MS : FIRST_KEYBOARD_LOCK_MS;
             const lockedUntil = now + lockDuration;
             saveKeyboardGuard({
               presses: [],
+              switches: [],
               lockedUntil,
               escalationUntil: isRepeatOffense ? 0 : lockedUntil + KEYBOARD_PRESS_WINDOW_MS,
             });
           } else {
-            saveKeyboardGuard({ ...currentGuard, presses: recentPresses });
+            saveKeyboardGuard({ ...currentGuard, [activationKey]: recentActivations });
           }
         }
       }
@@ -1255,7 +1304,10 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
         window.clearTimeout(privacyShieldTimerRef.current);
         privacyShieldTimerRef.current = null;
       }
-      if (!document.hidden && document.hasFocus()) setPrivacyShield(false);
+      if (!document.hidden && document.hasFocus()) {
+        lastSwitchActivationRef.current = 0;
+        setPrivacyShield(false);
+      }
     }
 
     function handleKeyboardActivity(event) {
@@ -1270,14 +1322,14 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
 
     function handleVisibilityChange() {
       if (document.hidden) {
-        showPrivacyShield(0, Date.now() - lastKeyboardActivationRef.current > KEYBOARD_ACTIVATION_DEDUPE_MS);
+        showPrivacyShield(0, true, "switch");
       } else {
         hidePrivacyShield();
       }
     }
 
     function handleBlur() {
-      showPrivacyShield(0, Date.now() - lastKeyboardActivationRef.current > KEYBOARD_ACTIVATION_DEDUPE_MS);
+      showPrivacyShield(0, true, "switch");
     }
 
     window.addEventListener("keydown", handleKeyboardActivity, true);
@@ -1298,7 +1350,7 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (privacyShieldTimerRef.current) window.clearTimeout(privacyShieldTimerRef.current);
     };
-  }, [isProtectedPdf, isProMaterial, keyboardGuardKey]);
+  }, [accessPrompt, isAdminUser, isProtectedPdf, isProMaterial, keyboardGuardKey]);
 
   useEffect(() => {
     if (!material.imageStoragePath) return;
@@ -1361,11 +1413,6 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
         <header>
           <div>
             <h2>{material.title}</h2>
-            <div className="material-viewer-meta" aria-label="Datos del material">
-              <span className="material-subject-chip">{material.displaySubject ?? prettifySpanishSubject(material.subject ?? "Materia")}</span>
-              <span className="format-pill">{material.format}</span>
-              <span className="material-level-chip">{material.level}</span>
-            </div>
           </div>
           <div className="material-viewer-actions">
             {isProtectedPdf && (
@@ -1380,12 +1427,28 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
         </header>
         {isProtectedPdf && isProMaterial && (
           <aside className="material-pro-disclaimer" role="note">
-            Este material Pro es de uso personal: se prohíbe compartir imágenes, capturas o extractos, y teclear cualquier tecla del teclado mientras lo consultas. Al acumular tres pulsaciones, el acceso se bloqueará temporalmente.
+            {isAdminUser
+              ? "Este material Pro es de uso personal: se prohíbe compartir imágenes, capturas o extractos."
+              : "Este material Pro es de uso personal: se prohíbe compartir imágenes, capturas o extractos, y teclear cualquier tecla del teclado mientras lo consultas. Al acumular tres pulsaciones de teclado o tres cambios de pestaña o aplicación, el acceso se bloqueará temporalmente."}
           </aside>
         )}
         <div className="material-viewer-frame-wrap">
           <div className="material-viewer-frame" ref={frameRef}>
-            {youtubeEmbedUrl && (
+            {accessPrompt && (
+              <div className="material-pro-access-card" role="group" aria-labelledby="material-pro-access-title">
+                <span>Acceso al material</span>
+                <h3 id="material-pro-access-title">{accessPrompt.title}</h3>
+                <p>{accessPrompt.message}</p>
+                {accessError && <p className="auth-error" role="alert">{accessError}</p>}
+                <div className="material-pro-access-actions">
+                  <button className="secondary-action" type="button" onClick={onClose} disabled={accessBusy}>Cancelar</button>
+                  <button className="primary-action" type="button" onClick={confirmAccess} disabled={accessBusy}>
+                    {accessBusy ? "Procesando..." : accessPrompt.confirmLabel ?? "Abrir material"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!accessPrompt && youtubeEmbedUrl && (
               <div className="material-youtube-viewer">
                 <iframe
                   src={youtubeEmbedUrl}
@@ -1395,7 +1458,7 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
                 />
               </div>
             )}
-            {material.externalUrl && !youtubeEmbedUrl && (
+            {!accessPrompt && material.externalUrl && !youtubeEmbedUrl && (
               <div className="material-external-link-card">
                 {imageUrl && (
                   <div className="material-external-cover">
@@ -1407,9 +1470,9 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
                 <a className="primary-action" href={material.externalUrl} target="_blank" rel="noreferrer">Ir al archivo en Drive</a>
               </div>
             )}
-            {isProtectedPdf && !pdfBlob && !error && <p>Cargando PDF protegido...</p>}
-            {error && <p className="auth-error" role="alert">{error}{requiresPlanUpgrade && <> <a href="#plans">Ver planes</a></>}</p>}
-            {isProtectedPdf && pdfBlob && (
+            {!accessPrompt && isProtectedPdf && !pdfBlob && !error && <p>Cargando PDF protegido...</p>}
+            {!accessPrompt && error && <p className="auth-error" role="alert">{error}{requiresPlanUpgrade && <> <a href="#plans">Ver planes</a></>}</p>}
+            {!accessPrompt && isProtectedPdf && pdfBlob && (
               <PdfCanvasViewer
                 blob={pdfBlob}
                 title={material.title}
@@ -1418,23 +1481,23 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
               />
             )}
           </div>
-          {isProtectedPdf && watermarkText && (
+          {!accessPrompt && isProtectedPdf && watermarkText && (
             <div className="material-watermark-layer" aria-hidden="true">
               {Array.from({ length: 48 }).map((_, index) => (
                 <span key={`watermark-${index}`}>{watermarkText}</span>
               ))}
             </div>
           )}
-          {isProtectedPdf && privacyShield && (
+          {!isAdminUser && !accessPrompt && isProtectedPdf && privacyShield && (
             <div className="material-privacy-shield" aria-live="polite">
               <strong>Vista protegida</strong>
-              <span>Se prohíbe teclear cualquier tecla del teclado. Pulsaciones detectadas: {Math.min(keyboardGuard.presses.length, 2)}/3. El material también se oculta cuando la ventana pierde el foco.</span>
+              <span>Se prohíbe teclear o cambiar de pestaña o aplicación mientras consultas el material. Teclas: {Math.min(keyboardGuard.presses.length, 2)}/3 · Cambios: {Math.min(keyboardGuard.switches.length, 2)}/3.</span>
             </div>
           )}
-          {isProtectedPdf && isProMaterial && keyboardLockRemaining > 0 && (
+          {!isAdminUser && !accessPrompt && isProtectedPdf && isProMaterial && keyboardLockRemaining > 0 && (
             <div className="material-keyboard-lock" role="alert" aria-live="assertive">
               <strong>Acceso bloqueado temporalmente</strong>
-              <span>Se detectaron tres pulsaciones de teclado. El acceso al material Pro está bloqueado.</span>
+              <span>Se detectaron tres pulsaciones de teclado o tres cambios de pestaña o aplicación. El acceso al material Pro está bloqueado.</span>
               <time>{formatLockCountdown(keyboardLockRemaining)}</time>
             </div>
           )}
@@ -1446,10 +1509,17 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
               <strong>{material.viewCount ?? 0}</strong>
             </div>
             <div>
-              <span className="material-viewer-footer-label">Promedio</span>
+              <span className="material-viewer-footer-label">Prom.</span>
               <RatingSummary average={ratingSummary.average} count={ratingSummary.count} />
             </div>
           </div>
+          <MaterialViewerTags
+            subjects={material.displaySubjects?.length
+              ? material.displaySubjects
+              : [material.displaySubject ?? prettifySpanishSubject(material.subject ?? "Materia")]}
+            format={material.format}
+            level={material.level}
+          />
           <div className="material-viewer-user-rating">
             <span className="material-viewer-footer-label">Tu calificación</span>
             <RatingStars
@@ -1467,6 +1537,48 @@ export function MaterialViewerModal({ material, onClose, onRate, onClearRating, 
       </section>
     </div>
   );
+}
+
+function MaterialViewerTags({ subjects, format, level }) {
+  const viewportRef = useRef(null);
+  const groupRef = useRef(null);
+  const [isOverflowing, setIsOverflowing] = useState(false);
+  const tags = [
+    ...Array.from(new Set(subjects.filter(Boolean))).map((label, index) => ({ id: `subject-${index}`, label, className: "material-viewer-tag-subject" })),
+    { id: "format", label: format, className: "material-viewer-tag-format" },
+    { id: "level", label: level, className: "material-viewer-tag-level" },
+  ].filter((tag) => tag.label);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const group = groupRef.current;
+    if (!viewport || !group) return undefined;
+    const updateOverflow = () => {
+      const overflowing = group.scrollWidth > viewport.clientWidth + 2;
+      setIsOverflowing(overflowing);
+      if (overflowing) {
+        viewport.style.setProperty("--material-tags-shift", `${viewport.clientWidth - group.scrollWidth}px`);
+        viewport.style.setProperty("--material-tags-duration", `${Math.max(9, (group.scrollWidth - viewport.clientWidth) / 46)}s`);
+      }
+    };
+    updateOverflow();
+    const observer = new ResizeObserver(updateOverflow);
+    observer.observe(viewport);
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, [tags.map(({ id, label }) => `${id}:${label}`).join("|")]);
+
+  return <div
+    className={`material-viewer-tags${isOverflowing ? " is-overflowing" : ""}`}
+    ref={viewportRef}
+    aria-label="Materias, formato y nivel del material"
+  >
+    <div className="material-viewer-tags-track">
+      <div className="material-viewer-tags-group" ref={groupRef}>
+        {tags.map((tag) => <span className={tag.className} key={tag.id}>{tag.label}</span>)}
+      </div>
+    </div>
+  </div>;
 }
 
 function subjectName(subjects, id) {

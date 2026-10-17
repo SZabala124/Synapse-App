@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { canEditTrackedSubject, MAX_QUARTER_SUBJECTS } from "../../convex/quarterAccess";
+import { MAX_QUARTER_SUBJECTS } from "../../convex/quarterAccess";
 import { matchesFuzzySearch } from "../utils/fuzzySearch";
 import { useQuarterQuery } from "../hooks/useQuarterQuery";
 
@@ -47,11 +47,14 @@ function logQuarterQuery(cache, name, value) {
   console.info(`[Synapse trimestre] Lectura ${name}: ${formatJsonSize(new TextEncoder().encode(json).length)} JSON UTF-8 recibido (estimación del contenido, sin protocolo ni compresión).`);
 }
 
-export function QuarterView({ currentUser }) {
+export function QuarterView({ currentUser, entitlements }) {
   const [tab, setTab] = useState("evaluations");
   const [activeCourseCode, setActiveCourseCode] = useState("");
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [notice, setNotice] = useState("");
+  const [trackingConfirmation, setTrackingConfirmation] = useState(null);
+  const [trackingError, setTrackingError] = useState("");
+  const [trackingPending, setTrackingPending] = useState(false);
   const [subjectSearch, setSubjectSearch] = useState("");
   const subjectMenuRef = useRef(null);
   const loggedQueryResults = useRef(new Map());
@@ -85,11 +88,10 @@ export function QuarterView({ currentUser }) {
       SCHEDULE_COLORS.find((color) => color.value === configuredColors.get(subject.code))?.value ?? SCHEDULE_COLORS[index % SCHEDULE_COLORS.length].value,
     ]));
   }, [selectedSubjects, selectedCourseCodes, workspace?.scheduleSubjects, workspace?.subjects]);
-  const premium = workspace?.isAdmin || workspace?.plan === "pro" || workspace?.plan === "excellence";
+  const isAdmin = Boolean(workspace?.isAdmin || entitlements?.isAdmin);
+  const subjectUseBalance = entitlements?.subjectUseBalance ?? currentUser?.subjectUseBalance ?? null;
   const trackedCodes = useMemo(() => new Set((workspace?.trackedSubjects ?? []).map((subject) => subject.courseCode)), [workspace]);
-  const editableTrackedCodes = useMemo(() => new Set((workspace?.trackedSubjects ?? [])
-    .filter((subject, index) => subject.editable ?? canEditTrackedSubject({ plan: workspace?.plan, isAdmin: workspace?.isAdmin, index }))
-    .map((subject) => subject.courseCode)), [premium, workspace]);
+  const editableTrackedCodes = useMemo(() => new Set((workspace?.trackedSubjects ?? []).map((subject) => subject.courseCode)), [workspace?.trackedSubjects]);
   const accumulatedByCourse = useMemo(() => new Map(trackerSubjects.map((subject) => {
     if (!trackedCodes.has(subject.code)) return [subject.code, null];
     const stats = workspace?.evaluationStats?.[subject.code];
@@ -101,7 +103,6 @@ export function QuarterView({ currentUser }) {
     : null;
   const activeSubject = trackerSubjects.find((subject) => subject.code === activeCourseCode) ?? trackerSubjects[0];
   const trackedCount = workspace?.trackedSubjects?.length ?? 0;
-  const readOnlyCount = trackedCount - editableTrackedCodes.size;
   const shouldLoadCourseEvaluations = Boolean(email && activeSubject && trackedCodes.has(activeSubject.code) && (tab === "evaluations" || tab === "simulations"));
   const courseCode = activeSubject?.code ?? "";
   const courseEvaluations = useQuarterQuery(api.quarter.getCourseEvaluations, { email, courseCode }, "getCourseEvaluations", revision, cacheScope, `evaluations:${courseCode}`, shouldLoadCourseEvaluations);
@@ -146,11 +147,35 @@ export function QuarterView({ currentUser }) {
     }
   }
 
+  function requestTrackingConfirmation(subject) {
+    if (!isAdmin && subjectUseBalance === null) return;
+    const balance = Math.max(0, Math.floor(Number(subjectUseBalance ?? 0)));
+    setTrackingError("");
+    setTrackingConfirmation({ subject, balance, isAdmin, insufficient: !isAdmin && balance < 1 });
+  }
+
+  async function confirmSubjectTracking() {
+    if (!trackingConfirmation || trackingConfirmation.insufficient) return;
+    setTrackingPending(true);
+    setTrackingError("");
+    try {
+      await mutate("trackSubject", trackSubject, { email, courseCode: trackingConfirmation.subject.code });
+      setNotice("Seguimiento activado.");
+      window.setTimeout(() => setNotice(""), 3500);
+      setTrackingConfirmation(null);
+    } catch (error) {
+      setTrackingError(error?.message ?? "No se pudo activar el seguimiento. Inténtalo de nuevo.");
+    } finally {
+      setTrackingPending(false);
+    }
+  }
+
   if (workspace === undefined) return <section className="workspace quarter-workspace"><p>Cargando tu trimestre…</p></section>;
   if (!workspace.term) return <section className="workspace quarter-workspace"><h1>Trimestre</h1><p>El trimestre académico aún no está configurado.</p></section>;
 
   const selectedCount = selectedCourseCodes.length;
   const selectionLimit = MAX_QUARTER_SUBJECTS;
+  const canEditSelectedSubjects = currentUser?.userType === "admin";
   const filteredSubjects = (workspace.subjects ?? []).filter((subject) => matchesFuzzySearch(subjectSearch, [subject.name, subject.code]));
 
   return (
@@ -174,28 +199,28 @@ export function QuarterView({ currentUser }) {
       {(tab === "evaluations" || tab === "simulations") && <section className="quarter-course-selection" aria-label="Materias del trimestre">
         <div className="quarter-section-heading">
           <div><h2>Materias del trimestre</h2><p>{selectedCount} seleccionadas{selectionLimit ? ` · máximo ${selectionLimit}` : ""}</p></div>
-          {(premium || selectedCount === 0) && <details ref={subjectMenuRef} className="quarter-select-menu">
-            <summary>Elegir materias</summary>
-            <div className="quarter-subject-options">
-              <label className="quarter-subject-search-field">
-                <span>Buscar materias</span>
-                <input type="search" value={subjectSearch} onChange={(event) => setSubjectSearch(event.target.value)} placeholder="Nombre o código..." aria-label="Buscar materias por nombre o código" />
-              </label>
-              {filteredSubjects.map((subject) => {
-                const checked = selectedCourseCodes.includes(subject.code);
-                const disabled = !checked && selectionLimit !== null && selectedCount >= selectionLimit;
-                return <label key={subject.code}>
-                  <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => {
-                    const next = event.target.checked ? [...selectedCourseCodes, subject.code] : selectedCourseCodes.filter((code) => code !== subject.code);
-                    void run(() => mutate("saveSelectedSubjects", saveSelected, { email, courseCodes: next }), "Materias actualizadas.");
-                  }} />
-                  <span>{subject.name}</span><small>{subject.code}</small>
-                </label>;
-              })}
-              {filteredSubjects.length === 0 && <p className="quarter-selection-note">No se encontraron materias.</p>}
-              {!premium && <p className="quarter-selection-note">El horario semanal es gratis para todas tus materias. El límite de 3 aplica solo al seguimiento de evaluaciones.</p>}
-            </div>
-          </details>}
+          {canEditSelectedSubjects && <details ref={subjectMenuRef} className="quarter-select-menu">
+              <summary>Elegir materias</summary>
+              <div className="quarter-subject-options">
+                <label className="quarter-subject-search-field">
+                  <span>Buscar materias</span>
+                  <input type="search" value={subjectSearch} onChange={(event) => setSubjectSearch(event.target.value)} placeholder="Nombre o código..." aria-label="Buscar materias por nombre o código" />
+                </label>
+                {filteredSubjects.map((subject) => {
+                  const checked = selectedCourseCodes.includes(subject.code);
+                  const disabled = !checked && selectionLimit !== null && selectedCount >= selectionLimit;
+                  return <label key={subject.code}>
+                    <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => {
+                      const next = event.target.checked ? [...selectedCourseCodes, subject.code] : selectedCourseCodes.filter((code) => code !== subject.code);
+                      void run(() => mutate("saveSelectedSubjects", saveSelected, { email, courseCodes: next }), "Materias actualizadas.");
+                    }} />
+                    <span>{subject.name}</span><small>{subject.code}</small>
+                  </label>;
+                })}
+                {filteredSubjects.length === 0 && <p className="quarter-selection-note">No se encontraron materias.</p>}
+                <p className="quarter-selection-note">El horario semanal es gratis. Cada seguimiento de evaluaciones consume un uso; tus usos restantes se conservan para próximos trimestres.</p>
+              </div>
+            </details>}
         </div>
         {trackerSubjects.length ? <div className="quarter-subject-chips">
           {trackerSubjects.map((subject) => {
@@ -214,7 +239,7 @@ export function QuarterView({ currentUser }) {
       {notice && <p className="quarter-notice" role="status">{notice}</p>}
 
       {(tab === "evaluations" || tab === "simulations") && <section className="quarter-pane">
-        <div className="quarter-section-heading"><div><h2>{tab === "simulations" ? "Simulaciones" : "Seguimiento de evaluaciones"}</h2><p>{tab === "simulations" ? "Prueba resultados sin modificar tus evaluaciones reales." : premium ? "Selecciona una materia para ver su seguimiento." : readOnlyCount > 0 ? `${editableTrackedCodes.size} materias editables · ${readOnlyCount} en solo lectura. Conservamos todo tu historial.` : `${trackedCount} de 3 materias con seguimiento.`}</p></div></div>
+        <div className="quarter-section-heading"><div><h2>{tab === "simulations" ? "Simulaciones" : "Seguimiento de evaluaciones"}</h2><p>{tab === "simulations" ? "Prueba resultados sin modificar tus evaluaciones reales." : `${trackedCount} ${trackedCount === 1 ? "materia con seguimiento" : "materias con seguimiento"} en este trimestre.`}</p></div>{tab === "evaluations" && <div className="quarter-tracking-balance"><span>Seguimiento de materias</span><strong>{isAdmin ? "Sin límite" : subjectUseBalance === null ? "…" : `${subjectUseBalance} ${subjectUseBalance === 1 ? "uso disponible" : "usos disponibles"}`}</strong></div>}</div>
         {!trackerSubjects.length ? <p className="quarter-empty-state">Primero selecciona las materias de este trimestre.</p> : <>
           {activeSubject && trackedCodes.has(activeSubject.code) && courseEvaluations !== undefined && (tab !== "simulations" || courseSimulations !== undefined) && <CourseTracker
           key={`${activeSubject.code}:${tab}`}
@@ -237,9 +262,7 @@ export function QuarterView({ currentUser }) {
           {activeSubject && trackedCodes.has(activeSubject.code) && shouldLoadCourseEvaluations && (courseEvaluations === undefined || (tab === "simulations" && courseSimulations === undefined)) && <p className="quarter-empty-state">{tab === "simulations" ? "Cargando simulaciones…" : "Cargando evaluaciones…"}</p>}
           {activeSubject && !trackedCodes.has(activeSubject.code) && <div className="quarter-track-prompt">
             <div><strong>{activeSubject.name}</strong><span>{activeSubject.code} · aún no tiene seguimiento de evaluaciones.</span></div>
-            {premium || trackedCount < 3
-              ? <button className="primary-action quarter-inline-action" type="button" onClick={() => void run(() => mutate("trackSubject", trackSubject, { email, courseCode: activeSubject.code }), "Seguimiento activado.")}>Activar seguimiento</button>
-              : <div className="quarter-upgrade-actions"><p className="quarter-upgrade-note">Ya usaste tus 3 materias de seguimiento gratis. Pro y Excellence permiten organizar todas tus materias.</p><a className="primary-action quarter-inline-action quarter-plans-link" href="#plans">Ver planes</a></div>}
+            <button className="primary-action quarter-inline-action" type="button" disabled={!isAdmin && subjectUseBalance === null} onClick={() => requestTrackingConfirmation(activeSubject)}>{!isAdmin && subjectUseBalance === null ? "Cargando saldo…" : "Activar seguimiento"}</button>
           </div>}
         </>}
       </section>}
@@ -257,6 +280,26 @@ export function QuarterView({ currentUser }) {
         onSave={(data) => run(() => mutate("saveCourseSchedule", saveCourseSchedule, { email, ...data }), "Horario guardado.")}
         onClear={() => run(() => mutate("clearSchedule", clearSchedule, { email }), "Horario limpiado.")}
       />)}
+      {trackingConfirmation && createPortal(<div className="quarter-evaluation-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !trackingPending) setTrackingConfirmation(null); }}>
+        <section className="quarter-evaluation-modal quarter-track-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="quarter-track-confirm-title">
+          <header className="quarter-evaluation-modal-header">
+            <div><p className="eyebrow">Seguimiento de materias</p><h2 id="quarter-track-confirm-title">{trackingConfirmation.insufficient ? "No tienes usos disponibles" : "¿Activar seguimiento?"}</h2><span>{trackingConfirmation.subject.name} · {trackingConfirmation.subject.code}</span></div>
+            <button className="quarter-modal-close" type="button" aria-label="Cerrar" disabled={trackingPending} onClick={() => setTrackingConfirmation(null)}>×</button>
+          </header>
+          <p className="quarter-track-confirm-copy">{trackingConfirmation.insufficient
+            ? "Para activar el seguimiento de evaluaciones necesitas al menos un uso. Compra un paquete de Sybits para añadir más usos a tu saldo."
+            : trackingConfirmation.isAdmin
+              ? "Al activar el seguimiento podrás registrar evaluaciones y ver el avance de esta materia. Tu cuenta de administrador no consume usos."
+              : `Al confirmar, se descontará 1 uso de seguimiento de materias. Te quedarán ${trackingConfirmation.balance - 1}. Los usos sin gastar se conservan para próximos trimestres.`}</p>
+          {trackingError && <p className="quarter-evaluation-error" role="alert">{trackingError}</p>}
+          <footer className="quarter-evaluation-modal-footer">
+            <button className="secondary-action quarter-inline-action" type="button" disabled={trackingPending} onClick={() => setTrackingConfirmation(null)}>Cancelar</button>
+            {trackingConfirmation.insufficient
+              ? <a className="primary-action quarter-inline-action quarter-plans-link" href="#plans" onClick={() => setTrackingConfirmation(null)}>Ver paquetes</a>
+              : <button className="primary-action quarter-inline-action" type="button" disabled={trackingPending} onClick={() => void confirmSubjectTracking()}>{trackingPending ? "Activando…" : "Confirmar seguimiento"}</button>}
+          </footer>
+        </section>
+      </div>, document.body)}
     </section>
   );
 }

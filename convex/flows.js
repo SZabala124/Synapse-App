@@ -340,7 +340,6 @@ async function getSharedDifficultyRatings(ctx, program, careerRows) {
     const peers = uniqueCourseInstances(courses.flatMap((course) =>
       sharedCourseInstances({ ...course, career: program.id }),
     ));
-    if (new Set(peers.map((peer) => peer.career)).size < 2) continue;
     const peerKeys = new Set(peers.map((peer) => `${peer.career}:${peer.code}`));
     const peerCodes = [...new Set(peers.map((peer) => peer.code))];
     const rows = [...careerRows.filter((row) => peerKeys.has(`${row.career}:${row.courseCode}`))];
@@ -466,9 +465,10 @@ function sharedCourseIdentity(course) {
     .toLocaleLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
-  const career = code === "FGE" || code === "FPSXXXX" || code === "FPSXXX" || name.startsWith("electiva ")
-    ? `${course.career ?? ""}::`
-    : "";
+  if (code === "FGE" || name.startsWith("electiva ")) {
+    return `elective:${course.id ?? `${course.career ?? ""}-${course.period ?? ""}-${code}`}`;
+  }
+  const career = code === "FPSXXXX" || code === "FPSXXX" ? `${course.career ?? ""}::` : "";
   return `${career}${name || code}`;
 }
 

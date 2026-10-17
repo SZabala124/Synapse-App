@@ -3,13 +3,14 @@ import { internalMutation, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { COURSE_CODE_ALIASES, flowPrograms } from "./flowData";
 import { requireAuthenticatedEmail } from "./security";
-import { effectivePlan, shouldResetFreeMaterialQuota, subscriptionEnd } from "./paymentPricing";
+import { effectivePlan, subscriptionEnd } from "./paymentPricing";
 import { profileFieldsToPersist } from "./profileSync";
 import { syncQuarterSubjectSelection } from "./quarterScheduleSync";
 
 const USER_TYPES = {
   user: "user",
   admin: "admin",
+  collaborator: "collaborator",
   blocked: "blocked",
 };
 
@@ -19,13 +20,21 @@ const PLANS = {
   excellence: "excellence",
 };
 
-const SUBJECT_SELECTION_LIMIT = 7;
+const SUBJECT_SELECTION_LIMIT = 8;
 const SUBJECT_SELECTION_EDITS_PER_PERIOD = 2;
 const SUBJECT_SELECTION_PERIOD_MS = 1000 * 60 * 60 * 24 * 92;
 const CAREER_SELECTION_EDITS_PER_PERIOD = 1;
-const MONTHLY_LIMIT_PERIOD_MS = 1000 * 60 * 60 * 24 * 30;
-const FREE_PRO_MATERIAL_LIMIT = 3;
-const PRO_TOOL_LIMIT = 3;
+const PRO_MATERIAL_SYBITS_COST = 15;
+const TOOL_SYBITS_COST = 30;
+const TOOL_IDS = new Set([
+  "algebra-operations",
+  "truth-table",
+  "factorization",
+  "rationalization",
+  "quadratic-analysis",
+  "piecewise-graph",
+]);
+const PRO_MATERIAL_ACCESS_VERSION = 1;
 
 export const getProfile = query({
   args: {
@@ -34,7 +43,14 @@ export const getProfile = query({
   handler: async (ctx, args) => {
     const { email } = await requireAuthenticatedEmail(ctx, args.email);
     const user = await findBestUserByEmail(ctx, email);
-    if (user) return withoutPrivateAuthFields({ ...withResolvedUserType(user), plan: await resolveActivePlan(ctx, user, email) });
+    if (user) {
+      const legacyReferralDiscounts = await legacyReferralDiscountsForProfile(ctx, email, user);
+      return withoutPrivateAuthFields({
+        ...withResolvedUserType(user),
+        plan: await resolveActivePlan(ctx, user, email),
+        legacyReferralDiscounts,
+      });
+    }
 
     return {
       email,
@@ -60,7 +76,9 @@ export const getAccess = query({
       userId: user?._id,
       userType,
       plan: await resolveActivePlan(ctx, user, email),
-      canAddMaterials: userType === USER_TYPES.admin,
+      canAddMaterials: userType === USER_TYPES.admin || userType === USER_TYPES.collaborator,
+      canAddProtectedMaterials: userType === USER_TYPES.admin,
+      canManageMaterials: userType === USER_TYPES.admin,
     };
   },
 });
@@ -105,7 +123,8 @@ export const getEntitlements = query({
     const { email } = await requireAuthenticatedEmail(ctx, args.email);
     const user = await findBestUserByEmail(ctx, email);
     const plan = await resolveActivePlan(ctx, user, email);
-    return buildEntitlements(user, email, plan);
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    return buildEntitlements(user, email, plan, term);
   },
 });
 
@@ -118,6 +137,8 @@ export const getSubjectSelection = query({
     const user = await findBestUserByEmail(ctx, email);
     const userType = resolveUserType(user, email);
     const plan = await resolveActivePlan(ctx, user, email);
+    const availableSubjects = subjectsForCareers(user?.careers ?? []);
+    const allowedSubjectCodes = new Set(availableSubjects.map((subject) => subject.code));
     const now = Date.now();
     const periodEnd = user?.subjectSelectionPeriodEnd ?? 0;
     const expired = Boolean(periodEnd && periodEnd <= now);
@@ -129,6 +150,8 @@ export const getSubjectSelection = query({
           .withIndex("by_user_term", (q) => q.eq("userEmail", email).eq("termStartedAt", term.startedAt)).first();
         if (planner) selectedSubjectCodes = sanitizeSubjectCodes(planner.selectedCourseCodes);
       }
+    } else {
+      selectedSubjectCodes = selectedSubjectCodes.filter((code) => allowedSubjectCodes.has(code));
     }
     const editsRemaining = expired
       ? SUBJECT_SELECTION_EDITS_PER_PERIOD
@@ -141,12 +164,15 @@ export const getSubjectSelection = query({
       plan,
       limit: SUBJECT_SELECTION_LIMIT,
       modalSeen,
-      shouldShowModal: userType !== USER_TYPES.admin && plan === PLANS.free && !modalSeen,
+      shouldShowModal: userType !== USER_TYPES.admin && selectedSubjectCodes.length === 0,
       selectedSubjectCodes,
+      subjectUseBalance: typeof user?.subjectUseBalance === "number"
+        ? user.subjectUseBalance
+        : initialSubjectUsesPatch(plan, userType).subjectUseBalance,
       periodStart: expired ? null : user?.subjectSelectionPeriodStart ?? null,
       periodEnd: expired ? null : user?.subjectSelectionPeriodEnd ?? null,
       editsRemaining,
-      availableSubjects: subjectsForCareers(user?.careers ?? []),
+      availableSubjects,
     };
   },
 });
@@ -176,18 +202,53 @@ export const ensureProfile = mutation({
       const isInitialAuthBinding = !existing.supabaseAuthUserId;
       const nextType = existing.userType ?? seededType;
       const existingProfilePatch = profileFieldsToPersist(existing, profilePatch, isInitialAuthBinding);
+      const activePlan = await resolveActivePlan(ctx, existing, email);
+      const needsSybitsInitialization = matchingUsers.some((user) =>
+        typeof user.sybitsInitializedAt !== "number" || typeof user.sybitsBalance !== "number" || !user.sybitsGrantPlan,
+      );
+      const needsSubjectUsesInitialization = matchingUsers.some((user) =>
+        typeof user.subjectUsesInitializedAt !== "number" || typeof user.subjectUseBalance !== "number" || !user.subjectUsesGrantPlan,
+      );
       const needsAdminPromotion = seededType === USER_TYPES.admin
         && matchingUsers.some((user) => user.userType !== USER_TYPES.admin && user.userType !== USER_TYPES.blocked);
-      if (nextType !== existing.userType || needsAdminPromotion || Object.keys(referralPatch).length > 0 || isInitialAuthBinding || Object.keys(existingProfilePatch).length > 0) {
+      if (nextType !== existing.userType || needsAdminPromotion || Object.keys(referralPatch).length > 0 || isInitialAuthBinding || Object.keys(existingProfilePatch).length > 0 || needsSybitsInitialization || needsSubjectUsesInitialization) {
         for (const user of matchingUsers) {
           const userTypePatch = user.userType === USER_TYPES.blocked
             ? USER_TYPES.blocked
             : nextType === USER_TYPES.admin || seededType === USER_TYPES.admin
               ? USER_TYPES.admin
               : nextType;
+          const sybitsGrant = initialSybitsPatch(activePlan, userTypePatch);
+          const hasUnmodifiedStartingBalance = [15, 180, 600].includes(user.sybitsBalance);
+          const shouldReconcileStartingBalance = !user.sybitsGrantPlan && hasUnmodifiedStartingBalance;
+          const sybitsPatch = typeof user.sybitsInitializedAt === "number"
+            && typeof user.sybitsBalance === "number" && user.sybitsGrantPlan
+            ? {}
+            : {
+              ...(typeof user.sybitsBalance !== "number" || shouldReconcileStartingBalance
+                ? { sybitsBalance: sybitsGrant.sybitsBalance }
+                : {}),
+              sybitsGrantPlan: user.sybitsGrantPlan ?? sybitsGrant.sybitsGrantPlan,
+              sybitsInitializedAt: user.sybitsInitializedAt ?? Date.now(),
+            };
+          const subjectUsesGrant = initialSubjectUsesPatch(activePlan, userTypePatch);
+          const hasUnmodifiedSubjectUsesGrant = [2, 4, 7, 15, 25, 50].includes(user.subjectUseBalance);
+          const shouldReconcileSubjectUses = !user.subjectUsesGrantPlan && hasUnmodifiedSubjectUsesGrant;
+          const subjectUsesPatch = typeof user.subjectUsesInitializedAt === "number"
+            && typeof user.subjectUseBalance === "number" && user.subjectUsesGrantPlan
+            ? {}
+            : {
+              ...(typeof user.subjectUseBalance !== "number" || shouldReconcileSubjectUses
+                ? { subjectUseBalance: subjectUsesGrant.subjectUseBalance }
+                : {}),
+              subjectUsesGrantPlan: user.subjectUsesGrantPlan ?? subjectUsesGrant.subjectUsesGrantPlan,
+              subjectUsesInitializedAt: user.subjectUsesInitializedAt ?? Date.now(),
+            };
           await ctx.db.patch(user._id, {
             ...profileFieldsToPersist(user, profilePatch, isInitialAuthBinding),
             ...referralPatch,
+            ...sybitsPatch,
+            ...subjectUsesPatch,
             userType: userTypePatch,
             supabaseAuthUserId: subject,
             updatedAt: Date.now(),
@@ -204,6 +265,10 @@ export const ensureProfile = mutation({
       ...referralPatch,
       userType: seededType,
       supabaseAuthUserId: subject,
+      ...initialSybitsPatch(PLANS.free, seededType),
+      sybitsInitializedAt: Date.now(),
+      ...initialSubjectUsesPatch(PLANS.free, seededType),
+      subjectUsesInitializedAt: Date.now(),
       updatedAt: Date.now(),
     });
     return withoutPrivateAuthFields(await ctx.db.get(id));
@@ -286,9 +351,7 @@ export async function saveUserSubjectSelection(ctx, args) {
     const existing = pickBestUser(matchingUsers);
     const userType = resolveUserType(existing, email);
     const plan = await resolveActivePlan(ctx, existing, email);
-    const term = plan === PLANS.free
-      ? await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique()
-      : null;
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
     if (term?.processing) throw new Error("Se está reiniciando el trimestre. Intenta guardar en unos segundos.");
     if (userType === USER_TYPES.admin) {
       return formatSubjectSelectionMutationResult(existing, email, plan);
@@ -310,8 +373,13 @@ export async function saveUserSubjectSelection(ctx, args) {
     const periodEnd = existing?.subjectSelectionPeriodEnd ?? 0;
     const periodExpired = !periodEnd || periodEnd <= now;
     const previousModalSeen = periodExpired ? false : Boolean(existing?.subjectSelectionModalSeen);
-    const previousSelection = periodExpired ? [] : sanitizeSubjectCodes(existing?.selectedSubjectCodes);
+    const previousSelection = periodExpired
+      ? []
+      : sanitizeSubjectCodes(existing?.selectedSubjectCodes).filter((code) => allowedCodes.has(code));
     const selectionChanged = !sameStringSet(previousSelection, subjectCodes);
+    const subjectUses = typeof existing?.subjectUseBalance === "number"
+      ? existing.subjectUseBalance
+      : initialSubjectUsesPatch(plan, userType).subjectUseBalance;
     const currentEditsRemaining = periodExpired
       ? SUBJECT_SELECTION_EDITS_PER_PERIOD
       : normalizeEditsRemaining(existing?.subjectSelectionEditsRemaining);
@@ -331,6 +399,9 @@ export async function saveUserSubjectSelection(ctx, args) {
       subjectSelectionPeriodEnd: term && term.resetAt > now ? term.resetAt : periodExpired ? now + SUBJECT_SELECTION_PERIOD_MS : existing?.subjectSelectionPeriodEnd,
       subjectSelectionEditsRemaining: nextEditsRemaining,
       subjectSelectionUpdatedAt: now,
+      subjectUseBalance: subjectUses,
+      subjectUsesGrantPlan: existing?.subjectUsesGrantPlan ?? initialSubjectUsesPatch(plan, userType).subjectUsesGrantPlan,
+      subjectUsesInitializedAt: existing?.subjectUsesInitializedAt ?? now,
     };
 
     if (existing) {
@@ -344,6 +415,9 @@ export async function saveUserSubjectSelection(ctx, args) {
     const id = await ctx.db.insert("users", {
       ...patch,
       userType: USER_TYPES.user,
+      ...initialSybitsPatch(PLANS.free, USER_TYPES.user),
+      ...initialSubjectUsesPatch(PLANS.free, USER_TYPES.user),
+      sybitsInitializedAt: now,
     });
     await syncQuarterSubjectSelection(ctx, email, subjectCodes);
     return formatSubjectSelectionMutationResult(await ctx.db.get(id), email, plan);
@@ -359,6 +433,11 @@ export const previewMaterialAccess = query({
     const user = await findBestUserByEmail(ctx, email);
     const document = await ctx.db.get(args.documentId);
     if (!document) return { allowed: false, reason: "Este material ya no esta disponible." };
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    const userType = resolveUserType(user, email);
+    if (term?.processing && userType !== USER_TYPES.admin && userType !== USER_TYPES.collaborator) {
+      return { allowed: false, reason: "Se está reiniciando el trimestre. Intenta abrir el material en unos segundos." };
+    }
     return materialAccessState(user, email, document, await resolveActivePlan(ctx, user, email));
   },
 });
@@ -376,9 +455,11 @@ export const consumeMaterialAccess = mutation({
     if (!document) throw new Error("Este material ya no esta disponible.");
     const activePlan = await resolveActivePlan(ctx, user, email);
     const preview = materialAccessState(user, email, document, activePlan);
-    if (activePlan === PLANS.free && resolveUserType(user, email) !== USER_TYPES.admin) {
-      const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
-      if (term?.processing) throw new Error("Se está reiniciando el trimestre. Intenta abrir el material en unos segundos.");
+    const userType = resolveUserType(user, email);
+    const isAdminUser = userType === USER_TYPES.admin;
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    if (!isAdminUser && userType !== USER_TYPES.collaborator && term?.processing) {
+      throw new Error("Se está reiniciando el trimestre. Intenta abrir el material en unos segundos.");
     }
     if (!preview.allowed) throw new Error(preview.reason ?? "No puedes abrir este material con tu plan actual.");
     if (!preview.consumesQuota) return preview;
@@ -386,16 +467,14 @@ export const consumeMaterialAccess = mutation({
     const now = Date.now();
     const usage = resolveMaterialUsage(user, activePlan, now);
     const nextUses = uniqueStrings([...usage.uses, String(args.documentId)]);
+    const balance = Math.max(0, Number(user?.sybitsBalance ?? 0) - PRO_MATERIAL_SYBITS_COST);
     const patch = {
       email,
-      proMaterialPeriodStart: usage.periodStart,
-      proMaterialPeriodEnd: usage.periodEnd,
+      sybitsBalance: balance,
+      proMaterialAccessVersion: PRO_MATERIAL_ACCESS_VERSION,
+      proMaterialPeriodStart: term?.startedAt ?? usage.periodStart,
+      proMaterialPeriodEnd: term?.resetAt ?? Number.MAX_SAFE_INTEGER,
       proMaterialUses: nextUses,
-      ...(needsFreeMaterialQuotaReset(user, activePlan, now) ? {
-        plan: PLANS.free,
-        planExpirationScheduledAt: undefined,
-        proMaterialResetForPlanExpiresAt: user.planExpiresAt,
-      } : {}),
     };
     if (user) {
       for (const item of matchingUsers) await ctx.db.patch(item._id, patch);
@@ -414,7 +493,22 @@ export const previewToolAccess = query({
   handler: async (ctx, args) => {
     const { email } = await requireAuthenticatedEmail(ctx, args.email);
     const user = await findBestUserByEmail(ctx, email);
-    return toolAccessState(user, email, args.toolId, await resolveActivePlan(ctx, user, email));
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    const usage = resolveToolUsage(user, term, Date.now());
+    const userType = resolveUserType(user, email);
+    const isAdminUser = userType === USER_TYPES.admin;
+    const isCollaborator = userType === USER_TYPES.collaborator;
+    const activePlan = await resolveActivePlan(ctx, user, email);
+    const initialBalance = activePlan === "excellence" ? 600 : activePlan === "pro" ? 180 : 15;
+    const balance = Math.max(0, Math.floor(Number(user?.sybitsBalance ?? initialBalance)));
+    const unlocked = usage.uses.includes(args.toolId);
+    return {
+      allowed: isAdminUser || isCollaborator || unlocked || balance >= TOOL_SYBITS_COST,
+      unlocked: isAdminUser || isCollaborator || unlocked,
+      cost: TOOL_SYBITS_COST,
+      balance,
+      resetAt: term?.resetAt ?? usage.periodEnd,
+    };
   },
 });
 
@@ -425,20 +519,30 @@ export const consumeToolAccess = mutation({
   },
   handler: async (ctx, args) => {
     const { email } = await requireAuthenticatedEmail(ctx, args.email);
+    if (!TOOL_IDS.has(args.toolId)) throw new Error("La herramienta solicitada no existe.");
     const matchingUsers = await findUsersByEmail(ctx, email);
     const user = pickBestUser(matchingUsers);
-    const activePlan = await resolveActivePlan(ctx, user, email);
-    const preview = toolAccessState(user, email, args.toolId, activePlan);
-    if (!preview.allowed) throw new Error(preview.reason ?? "No puedes usar esta herramienta con tu plan actual.");
-    if (!preview.consumesQuota) return preview;
-
     const now = Date.now();
-    const usage = normalizePeriodUsage(user?.toolUsePeriodStart, user?.toolUsePeriodEnd, user?.toolUses, now);
+    const userType = resolveUserType(user, email);
+    const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
+    const usage = resolveToolUsage(user, term, now);
+    if (userType === USER_TYPES.admin || userType === USER_TYPES.collaborator || usage.uses.includes(args.toolId)) {
+      return { allowed: true, unlocked: true, alreadyUnlocked: usage.uses.includes(args.toolId), cost: TOOL_SYBITS_COST, resetAt: term?.resetAt ?? usage.periodEnd };
+    }
+    if (!term || term.resetAt <= now || term.processing) throw new Error("El trimestre se está reiniciando o aún no está configurado. Inténtalo de nuevo más tarde.");
+    const activePlan = await resolveActivePlan(ctx, user, email);
+    const initialBalance = activePlan === "excellence" ? 600 : activePlan === "pro" ? 180 : 15;
+    const balance = Math.max(0, Math.floor(Number(user?.sybitsBalance ?? initialBalance)));
+    if (balance < TOOL_SYBITS_COST) throw new Error(`Necesitas ${TOOL_SYBITS_COST} Sybits para desbloquear esta herramienta. Tu saldo es ${balance}.`);
     const nextUses = uniqueStrings([...usage.uses, args.toolId]);
+    const endAt = term.resetAt;
     const patch = {
       email,
-      toolUsePeriodStart: usage.periodStart,
-      toolUsePeriodEnd: usage.periodEnd,
+      sybitsBalance: balance - TOOL_SYBITS_COST,
+      sybitsInitializedAt: user?.sybitsInitializedAt ?? now,
+      sybitsGrantPlan: user?.sybitsGrantPlan ?? activePlan,
+      toolUsePeriodStart: term.startedAt,
+      toolUsePeriodEnd: endAt,
       toolUses: nextUses,
     };
     if (user) {
@@ -446,7 +550,7 @@ export const consumeToolAccess = mutation({
     } else {
       await ctx.db.insert("users", { ...patch, userType: USER_TYPES.user, plan: PLANS.free });
     }
-    return toolAccessState({ ...user, ...patch }, email, args.toolId, activePlan);
+    return { allowed: true, unlocked: true, alreadyUnlocked: false, cost: TOOL_SYBITS_COST, balance: balance - TOOL_SYBITS_COST, resetAt: endAt };
   },
 });
 
@@ -454,11 +558,14 @@ export const setUserType = mutation({
   args: {
     adminEmail: v.string(),
     targetEmail: v.string(),
-    userType: v.union(v.literal("user"), v.literal("admin"), v.literal("blocked")),
+    userType: v.union(v.literal("user"), v.literal("admin"), v.literal("collaborator"), v.literal("blocked")),
   },
   handler: async (ctx, args) => {
     await assertAdmin(ctx, args.adminEmail);
     const targetEmail = normalizeEmail(args.targetEmail);
+    if (targetEmail === normalizeEmail(args.adminEmail) && args.userType !== USER_TYPES.admin) {
+      throw new Error("No puedes cambiar el tipo de tu propia cuenta administradora.");
+    }
     const matchingUsers = await findUsersByEmail(ctx, targetEmail);
     const existing = pickBestUser(matchingUsers);
 
@@ -559,13 +666,18 @@ export const setUserPlanExpiration = mutation({
     if (resolveUserType(existing, targetEmail) === USER_TYPES.admin) {
       throw new Error("No se puede modificar el vencimiento de una cuenta administradora.");
     }
-    if (resolvePlan(existing) === PLANS.free) {
+    const isCollaborator = resolveUserType(existing, targetEmail) === USER_TYPES.collaborator;
+    if (resolvePlan(existing) === PLANS.free && !isCollaborator) {
       throw new Error("Solo puedes cambiar el vencimiento de un plan Pro o Excellence.");
     }
 
     for (const user of matchingUsers) {
       await ctx.db.patch(user._id, {
-        plan: args.expiresAt <= Date.now() ? PLANS.free : resolvePlan(user),
+        plan: args.expiresAt <= Date.now()
+          ? PLANS.free
+          : resolveUserType(user, targetEmail) === USER_TYPES.collaborator
+            ? PLANS.pro
+            : resolvePlan(user),
         planExpiresAt: args.expiresAt,
         ...(args.expiresAt <= Date.now() ? {
           proMaterialPeriodStart: undefined,
@@ -728,6 +840,38 @@ function withoutPrivateAuthFields(user) {
   return Object.fromEntries(Object.entries(user).filter(([key]) => !privateFields.has(key)));
 }
 
+async function legacyReferralDiscountsForProfile(ctx, email, user) {
+  let remaining = Number(user?.nextPaymentDiscountPercent);
+  if (!Number.isFinite(remaining) || remaining <= 0) return {};
+  const payments = await ctx.db.query("paymentRequests")
+    .withIndex("by_referrer_status_resolved", (q) => q.eq("referrerEmail", email).eq("status", "approved"))
+    .order("desc")
+    .collect();
+  const scopedRemaining = {};
+  for (const discount of user?.nextPaymentDiscounts ?? []) {
+    const target = String(discount.target ?? "");
+    const canonicalTarget = target.startsWith("subscription:")
+      ? `package:${target.slice("subscription:".length)}`
+      : target.startsWith("package:") ? target : null;
+    if (canonicalTarget) scopedRemaining[canonicalTarget] = (scopedRemaining[canonicalTarget] ?? 0) + Math.max(0, Number(discount.percent) || 0);
+  }
+  const discounts = {};
+  for (const payment of payments) {
+    if (!remaining) break;
+    if (!payment.referralCode || payment.referralRewardGrantedAt || payment.legacyReferralDiscountConsumedAt) continue;
+    const target = payment.packageId ? `package:${payment.packageId}` : payment.plan ? `package:${payment.plan}` : null;
+    if (!target) continue;
+    if (scopedRemaining[target] >= 7) {
+      scopedRemaining[target] -= 7;
+      continue;
+    }
+    const percent = Math.min(7, remaining);
+    discounts[target] = (discounts[target] ?? 0) + percent;
+    remaining -= percent;
+  }
+  return discounts;
+}
+
 function resolveUserType(user, email) {
   const seededType = seedUserType(email ?? "");
   if (seededType === USER_TYPES.admin) return USER_TYPES.admin;
@@ -739,6 +883,9 @@ function resolvePlan(user) {
 }
 
 export async function resolveActivePlan(ctx, user, email, now = Date.now()) {
+  if (resolveUserType(user, email) === USER_TYPES.collaborator) {
+    return typeof user?.planExpiresAt !== "number" || user.planExpiresAt > now ? PLANS.pro : PLANS.free;
+  }
   const storedPlan = resolvePlan(user);
   const initial = effectivePlan({
     storedPlan,
@@ -756,8 +903,37 @@ export async function resolveActivePlan(ctx, user, email, now = Date.now()) {
   return effectivePlan({ storedPlan, userType: resolveUserType(user, email), planExpiresAt: user?.planExpiresAt, payment }, now);
 }
 
+function initialSybitsPatch(plan, userType) {
+  if (userType === USER_TYPES.admin) return { sybitsBalance: 0, sybitsGrantPlan: "admin" };
+  const grantByPlan = {
+    [PLANS.free]: 15,
+    [PLANS.pro]: 180,
+    [PLANS.excellence]: 600,
+  };
+  return {
+    sybitsBalance: grantByPlan[plan] ?? grantByPlan[PLANS.free],
+    sybitsGrantPlan: grantByPlan[plan] ? plan : PLANS.free,
+  };
+}
+
+function initialSubjectUsesPatch(plan, userType) {
+  if (userType === USER_TYPES.admin) {
+    return { subjectUseBalance: 0, subjectUsesGrantPlan: "admin" };
+  }
+  const grantByPlan = {
+    [PLANS.free]: 2,
+    [PLANS.pro]: 7,
+    [PLANS.excellence]: 25,
+  };
+  return {
+    subjectUseBalance: grantByPlan[plan] ?? grantByPlan[PLANS.free],
+    subjectUsesGrantPlan: grantByPlan[plan] ? plan : PLANS.free,
+  };
+}
+
 async function resolvePlanExpiration(ctx, user, email) {
   if (typeof user?.planExpiresAt === "number") return user.planExpiresAt;
+  if (resolveUserType(user, email) === USER_TYPES.collaborator) return null;
   const storedPlan = resolvePlan(user);
   if (storedPlan === PLANS.free || resolveUserType(user, email) === USER_TYPES.admin) return null;
 
@@ -771,55 +947,52 @@ async function resolvePlanExpiration(ctx, user, email) {
     ?? subscriptionEnd(payment.subscriptionStartAt ?? payment.resolvedAt, payment.billingPeriod);
 }
 
-export function needsFreeMaterialQuotaReset(user, activePlan, now = Date.now()) {
-  return shouldResetFreeMaterialQuota({
-    activePlan,
-    planExpiresAt: user?.planExpiresAt,
-    resetForPlanExpiresAt: user?.proMaterialResetForPlanExpiresAt,
-  }, now);
-}
-
 export function resolveMaterialUsage(user, activePlan, now = Date.now()) {
-  const returnedToFree = needsFreeMaterialQuotaReset(user, activePlan, now);
+  if (user?.proMaterialAccessVersion !== PRO_MATERIAL_ACCESS_VERSION) {
+    return { periodStart: now, periodEnd: Number.MAX_SAFE_INTEGER, uses: [] };
+  }
   return normalizePeriodUsage(
-    returnedToFree ? undefined : user?.proMaterialPeriodStart,
-    returnedToFree ? undefined : user?.proMaterialPeriodEnd,
-    returnedToFree ? [] : user?.proMaterialUses,
+    user?.proMaterialPeriodStart,
+    user?.proMaterialPeriodEnd,
+    user?.proMaterialUses,
     now,
   );
 }
 
-function buildEntitlements(user, email, activePlan = resolvePlan(user)) {
+function buildEntitlements(user, email, activePlan = resolvePlan(user), term = null) {
   const userType = resolveUserType(user, email);
   const plan = activePlan;
   const now = Date.now();
   const materialUsage = resolveMaterialUsage(user, plan, now);
-  const freeProMaterialLimit = FREE_PRO_MATERIAL_LIMIT + activeReferralMaterialBonus(user, now);
-  const toolUsage = normalizePeriodUsage(user?.toolUsePeriodStart, user?.toolUsePeriodEnd, user?.toolUses, now);
+  const toolUsage = resolveToolUsage(user, term, now);
   const isAdminUser = userType === USER_TYPES.admin;
+  const isCollaborator = userType === USER_TYPES.collaborator;
 
   return {
     email,
     userType,
     plan,
     isAdmin: isAdminUser,
-    subjectLimit: isAdminUser || plan !== PLANS.free ? null : SUBJECT_SELECTION_LIMIT,
-    canSeeAllCareerSubjects: isAdminUser || plan !== PLANS.free,
+    isCollaborator,
+    sybitsBalance: typeof user?.sybitsBalance === "number" ? user.sybitsBalance : null,
+    subjectUseBalance: typeof user?.subjectUseBalance === "number" ? user.subjectUseBalance : null,
+    subjectLimit: isAdminUser ? null : SUBJECT_SELECTION_LIMIT,
+    canSeeAllCareerSubjects: isAdminUser,
     canUseFreeMaterials: true,
     proMaterials: {
-      limit: isAdminUser || plan !== PLANS.free ? null : freeProMaterialLimit,
-      used: isAdminUser || plan !== PLANS.free ? 0 : materialUsage.uses.length,
-      remaining: isAdminUser || plan !== PLANS.free ? null : Math.max(0, freeProMaterialLimit - materialUsage.uses.length),
+      cost: PRO_MATERIAL_SYBITS_COST,
+      used: isAdminUser ? 0 : materialUsage.uses.length,
       usedIds: materialUsage.uses,
       resetAt: materialUsage.periodEnd,
     },
     tools: {
-      canViewList: isAdminUser || plan !== PLANS.free,
-      limit: isAdminUser || plan === PLANS.excellence ? null : plan === PLANS.pro ? PRO_TOOL_LIMIT : 0,
-      used: isAdminUser || plan === PLANS.excellence ? 0 : toolUsage.uses.length,
-      remaining: isAdminUser || plan === PLANS.excellence ? null : Math.max(0, (plan === PLANS.pro ? PRO_TOOL_LIMIT : 0) - toolUsage.uses.length),
-      usedIds: toolUsage.uses,
-      resetAt: toolUsage.periodEnd,
+      canViewList: true,
+      limit: null,
+      cost: TOOL_SYBITS_COST,
+      used: isAdminUser ? 0 : toolUsage.uses.length,
+      remaining: null,
+      usedIds: isAdminUser ? [] : toolUsage.uses,
+      resetAt: term?.resetAt ?? toolUsage.periodEnd,
     },
   };
 }
@@ -841,6 +1014,7 @@ function formatSubjectSelectionMutationResult(user, email, activePlan = resolveP
     subjectSelectionPeriodEnd: user?.subjectSelectionPeriodEnd ?? null,
     updatedAt: user?.subjectSelectionUpdatedAt ?? Date.now(),
     subjectSelectionUpdatedAt: user?.subjectSelectionUpdatedAt ?? Date.now(),
+    subjectUseBalance: user?.subjectUseBalance ?? null,
   };
 }
 
@@ -848,13 +1022,13 @@ function materialAccessState(user, email, document, activePlan) {
   const entitlement = buildEntitlements(user, email, activePlan);
   const level = String(document.level ?? "").toLowerCase();
   const isProMaterial = level === "pro";
-  if (entitlement.isAdmin || entitlement.plan !== PLANS.free || !isProMaterial) {
+  if (entitlement.isAdmin || entitlement.isCollaborator || !isProMaterial) {
     return {
       allowed: true,
       requiresConfirmation: false,
       consumesQuota: false,
       plan: entitlement.plan,
-      remaining: entitlement.proMaterials.remaining,
+      balance: entitlement.sybitsBalance ?? 0,
       resetAt: entitlement.proMaterials.resetAt,
     };
   }
@@ -867,18 +1041,19 @@ function materialAccessState(user, email, document, activePlan) {
       requiresConfirmation: false,
       consumesQuota: false,
       plan: entitlement.plan,
-      remaining: entitlement.proMaterials.remaining,
+      balance: entitlement.sybitsBalance ?? 0,
       resetAt: entitlement.proMaterials.resetAt,
     };
   }
 
-  const remaining = entitlement.proMaterials.remaining ?? 0;
-  if (remaining <= 0) {
+  const balance = entitlement.sybitsBalance ?? 0;
+  if (balance < PRO_MATERIAL_SYBITS_COST) {
     return {
       allowed: false,
-      reason: `Ya usaste tus ${entitlement.proMaterials.limit ?? FREE_PRO_MATERIAL_LIMIT} materiales Pro de este mes. Mejora tu plan para abrir materiales Pro sin límites.`,
+      reason: `Este material cuesta ${PRO_MATERIAL_SYBITS_COST} Sybits y tu saldo es de ${balance} Sybits.`,
       plan: entitlement.plan,
-      remaining: 0,
+      balance,
+      cost: PRO_MATERIAL_SYBITS_COST,
       resetAt: entitlement.proMaterials.resetAt,
     };
   }
@@ -888,71 +1063,22 @@ function materialAccessState(user, email, document, activePlan) {
     requiresConfirmation: true,
     consumesQuota: true,
     plan: entitlement.plan,
-    remaining,
-    remainingAfterUse: Math.max(0, remaining - 1),
-    limit: entitlement.proMaterials.limit ?? FREE_PRO_MATERIAL_LIMIT,
+    balance,
+    balanceAfterUse: balance - PRO_MATERIAL_SYBITS_COST,
+    cost: PRO_MATERIAL_SYBITS_COST,
     resetAt: entitlement.proMaterials.resetAt,
-    message: `Este material es Pro. Si continúas usarás 1 de tus ${entitlement.proMaterials.limit ?? FREE_PRO_MATERIAL_LIMIT} materiales Pro del mes.`,
+    message: `Este material Pro cuesta ${PRO_MATERIAL_SYBITS_COST} Sybits.`,
   };
 }
 
-function toolAccessState(user, email, toolId, activePlan) {
-  const entitlement = buildEntitlements(user, email, activePlan);
-  if (entitlement.isAdmin || entitlement.plan === PLANS.excellence) {
-    return {
-      allowed: true,
-      requiresConfirmation: false,
-      consumesQuota: false,
-      plan: entitlement.plan,
-      remaining: entitlement.tools.remaining,
-      resetAt: entitlement.tools.resetAt,
-    };
+function resolveToolUsage(user, term, now = Date.now()) {
+  if (term && term.resetAt > now) {
+    if (user?.toolUsePeriodStart === term.startedAt && user?.toolUsePeriodEnd === term.resetAt) {
+      return { periodStart: term.startedAt, periodEnd: term.resetAt, uses: uniqueStrings(user.toolUses) };
+    }
+    return { periodStart: term.startedAt, periodEnd: term.resetAt, uses: [] };
   }
-
-  if (entitlement.plan === PLANS.free) {
-    return {
-      allowed: false,
-      reason: "Las herramientas están disponibles desde el plan Pro.",
-      plan: entitlement.plan,
-      remaining: 0,
-      resetAt: entitlement.tools.resetAt,
-    };
-  }
-
-  const alreadyUsed = entitlement.tools.usedIds.includes(toolId);
-  if (alreadyUsed) {
-    return {
-      allowed: true,
-      requiresConfirmation: false,
-      consumesQuota: false,
-      plan: entitlement.plan,
-      remaining: entitlement.tools.remaining,
-      resetAt: entitlement.tools.resetAt,
-    };
-  }
-
-  const remaining = entitlement.tools.remaining ?? 0;
-  if (remaining <= 0) {
-    return {
-      allowed: false,
-      reason: "Ya usaste tus 3 herramientas de este mes. Excellence desbloquea herramientas ilimitadas.",
-      plan: entitlement.plan,
-      remaining: 0,
-      resetAt: entitlement.tools.resetAt,
-    };
-  }
-
-  return {
-    allowed: true,
-    requiresConfirmation: true,
-    consumesQuota: true,
-    plan: entitlement.plan,
-    remaining,
-    remainingAfterUse: Math.max(0, remaining - 1),
-    limit: PRO_TOOL_LIMIT,
-    resetAt: entitlement.tools.resetAt,
-    message: `Esta herramienta usará 1 de tus ${PRO_TOOL_LIMIT} herramientas disponibles este mes.`,
-  };
+  return normalizePeriodUsage(user?.toolUsePeriodStart, user?.toolUsePeriodEnd, user?.toolUses, now);
 }
 
 function normalizePeriodUsage(periodStart, periodEnd, uses, now) {
@@ -966,7 +1092,7 @@ function normalizePeriodUsage(periodStart, periodEnd, uses, now) {
   }
   return {
     periodStart: now,
-    periodEnd: now + MONTHLY_LIMIT_PERIOD_MS,
+    periodEnd: Number.MAX_SAFE_INTEGER,
     uses: [],
   };
 }
@@ -990,12 +1116,6 @@ function normalizeEmail(email) {
 
 function normalizeNationalIdValue(value) {
   return String(value ?? "").replace(/\D/g, "").slice(0, 12);
-}
-
-function activeReferralMaterialBonus(user, now) {
-  if ((user?.referralMaterialBonusEndsAt ?? 0) <= now) return 0;
-  const bonus = Number(user?.referralMaterialBonus ?? 0);
-  return Number.isFinite(bonus) && bonus > 0 ? Math.floor(bonus) : 0;
 }
 
 async function generateReferralCode(ctx) {

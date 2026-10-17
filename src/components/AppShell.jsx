@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import logoUrl from "../../Synapse.svg";
+import sybitsIconUrl from "../../Sybits.svg";
 
 const navItems = [
   ["landing", "Inicio"],
@@ -7,14 +8,14 @@ const navItems = [
   ["quarter", "Trimestre"],
   ["materials", "Materiales"],
   ["tools", "Herramientas"],
-  ["plans", "Planes", "non-admin"],
+  ["plans", "Saldo", "non-admin"],
   ["users", "Usuarios", "admin"],
   ["payments", "Pagos", "admin"],
-  ["comments", "Comentarios"],
+  ["professors", "Profesores"],
   ["profile", "Perfil"],
 ];
 
-export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, pendingPaymentCount = 0, showPlanExpiration = false, planExpiresAt }) {
+export function AppShell({ currentRoute, onNavigate, theme, onThemeChange, isAdmin = false, pendingPaymentCount = 0, showSybitsBalance = false, sybitsBalance }) {
   const isDark = theme === "dark";
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuMounted, setMenuMounted] = useState(false);
@@ -55,6 +56,12 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
     openMenu();
   }
 
+  function handleRouteClick(event, route) {
+    if (!onNavigate || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onNavigate(route);
+  }
+
   useEffect(() => {
     if (menuMounted || menuOpen) closeMenu();
   }, [currentRoute]);
@@ -72,7 +79,7 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
 
   return (
     <header ref={shellRef} className={`app-shell${isAdmin ? " is-admin" : ""}${menuOpen ? " is-menu-open" : ""}`}>
-      <a className="brand" href="#landing" aria-label="Synapse Academia">
+      <a className="brand" href="#landing" aria-label="Synapse Academia" onClick={(event) => handleRouteClick(event, "landing")}>
         <img className="brand-logo" src={logoUrl} alt="" aria-hidden="true" />
         <span>
           <strong>Synapse Academia</strong>
@@ -95,7 +102,7 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
 
       <nav className="nav-tabs" aria-label="Vistas principales">
         {visibleNavItems.map(([route, label]) => (
-          <a key={route} href={`#${route}`} data-route={route} className={currentRoute === route ? "is-active" : ""}>
+          <a key={route} href={`#${route}`} data-route={route} className={currentRoute === route ? "is-active" : ""} onClick={(event) => handleRouteClick(event, route)}>
             <span>{label}</span>
             {route === "tools" && <span className="nav-beta-badge">Beta</span>}
             {route === "payments" && pendingPaymentCount > 0 && (
@@ -103,7 +110,7 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
             )}
           </a>
         ))}
-        {showPlanExpiration && !isAdmin && <PlanExpiration expiresAt={planExpiresAt} />}
+        {showSybitsBalance && !isAdmin && <SybitsBalance balance={sybitsBalance} />}
       </nav>
 
       <nav
@@ -113,7 +120,7 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
         aria-hidden={!menuMounted || !menuOpen}
       >
         {visibleNavItems.map(([route, label]) => (
-          <a key={route} href={`#${route}`} data-route={route} className={currentRoute === route ? "is-active" : ""}>
+          <a key={route} href={`#${route}`} data-route={route} className={currentRoute === route ? "is-active" : ""} onClick={(event) => handleRouteClick(event, route)}>
             <span>{label}</span>
             {route === "tools" && <span className="nav-beta-badge">Beta</span>}
             {route === "payments" && pendingPaymentCount > 0 && (
@@ -121,7 +128,7 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
             )}
           </a>
         ))}
-        {showPlanExpiration && !isAdmin && <PlanExpiration expiresAt={planExpiresAt} />}
+        {showSybitsBalance && !isAdmin && <SybitsBalance balance={sybitsBalance} />}
       </nav>
 
       <button
@@ -143,9 +150,15 @@ export function AppShell({ currentRoute, theme, onThemeChange, isAdmin = false, 
   );
 }
 
-function PlanExpiration({ expiresAt, className = "" }) {
-  return <span className={`plan-expiration ${className}`}>
-    <small>Vencimiento</small>
-    <strong>{expiresAt === undefined ? "Cargando..." : expiresAt === null ? "Sin fecha registrada" : new Date(expiresAt).toLocaleDateString("es-VE", { day: "2-digit", month: "2-digit", year: "numeric" })}</strong>
+function SybitsBalance({ balance }) {
+  const label = balance === undefined || balance === null
+    ? "Cargando saldo de Sybits"
+    : `${Number(balance).toLocaleString("es-VE")} Sybits disponibles`;
+  return <span className="plan-expiration sybits-balance" aria-label={label} title={label}>
+    <img src={sybitsIconUrl} alt="" aria-hidden="true" />
+    <span>
+      <small>Sybits</small>
+      <strong>{balance === undefined || balance === null ? "…" : Number(balance).toLocaleString("es-VE")}</strong>
+    </span>
   </span>;
 }
