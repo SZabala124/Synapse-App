@@ -90,6 +90,7 @@ export function QuarterView({ currentUser, entitlements }) {
   }, [selectedSubjects, selectedCourseCodes, workspace?.scheduleSubjects, workspace?.subjects]);
   const isAdmin = Boolean(workspace?.isAdmin || entitlements?.isAdmin);
   const isLibre = Boolean(entitlements?.isLibre || entitlements?.userType === "libre");
+  const isCollaborator = Boolean(entitlements?.isCollaborator || entitlements?.userType === "collaborator");
   const subjectUseBalance = entitlements?.subjectUseBalance ?? currentUser?.subjectUseBalance ?? null;
   const trackedCodes = useMemo(() => new Set((workspace?.trackedSubjects ?? []).map((subject) => subject.courseCode)), [workspace]);
   const editableTrackedCodes = useMemo(() => new Set((workspace?.trackedSubjects ?? []).map((subject) => subject.courseCode)), [workspace?.trackedSubjects]);
@@ -149,10 +150,10 @@ export function QuarterView({ currentUser, entitlements }) {
   }
 
   function requestTrackingConfirmation(subject) {
-    if (!isAdmin && !isLibre && subjectUseBalance === null) return;
+    if (!isAdmin && !isLibre && !isCollaborator && subjectUseBalance === null) return;
     const balance = Math.max(0, Math.floor(Number(subjectUseBalance ?? 0)));
     setTrackingError("");
-    setTrackingConfirmation({ subject, balance, isAdmin, isLibre, insufficient: !isAdmin && !isLibre && balance < 1 });
+    setTrackingConfirmation({ subject, balance, isAdmin, isLibre, isCollaborator, insufficient: !isAdmin && !isLibre && !isCollaborator && balance < 1 });
   }
 
   async function confirmSubjectTracking() {
@@ -240,7 +241,7 @@ export function QuarterView({ currentUser, entitlements }) {
       {notice && <p className="quarter-notice" role="status">{notice}</p>}
 
       {(tab === "evaluations" || tab === "simulations") && <section className="quarter-pane">
-        <div className="quarter-section-heading"><div><h2>{tab === "simulations" ? "Simulaciones" : "Seguimiento de evaluaciones"}</h2><p>{tab === "simulations" ? "Prueba resultados sin modificar tus evaluaciones reales." : `${trackedCount} ${trackedCount === 1 ? "materia con seguimiento" : "materias con seguimiento"} en este trimestre.`}</p></div>{tab === "evaluations" && <div className="quarter-tracking-balance"><span>Seguimiento de materias</span><strong>{isAdmin || isLibre ? "Sin límite" : subjectUseBalance === null ? "…" : `${subjectUseBalance} ${subjectUseBalance === 1 ? "uso disponible" : "usos disponibles"}`}</strong></div>}</div>
+        <div className="quarter-section-heading"><div><h2>{tab === "simulations" ? "Simulaciones" : "Seguimiento de evaluaciones"}</h2><p>{tab === "simulations" ? "Prueba resultados sin modificar tus evaluaciones reales." : `${trackedCount} ${trackedCount === 1 ? "materia con seguimiento" : "materias con seguimiento"} en este trimestre.`}</p></div>{tab === "evaluations" && <div className="quarter-tracking-balance"><span>Seguimiento de materias</span><strong>{isAdmin || isLibre || isCollaborator ? "Sin límite" : subjectUseBalance === null ? "…" : `${subjectUseBalance} ${subjectUseBalance === 1 ? "uso disponible" : "usos disponibles"}`}</strong></div>}</div>
         {!trackerSubjects.length ? <p className="quarter-empty-state">Primero selecciona las materias de este trimestre.</p> : <>
           {activeSubject && trackedCodes.has(activeSubject.code) && courseEvaluations !== undefined && (tab !== "simulations" || courseSimulations !== undefined) && <CourseTracker
           key={`${activeSubject.code}:${tab}`}
@@ -263,7 +264,7 @@ export function QuarterView({ currentUser, entitlements }) {
           {activeSubject && trackedCodes.has(activeSubject.code) && shouldLoadCourseEvaluations && (courseEvaluations === undefined || (tab === "simulations" && courseSimulations === undefined)) && <p className="quarter-empty-state">{tab === "simulations" ? "Cargando simulaciones…" : "Cargando evaluaciones…"}</p>}
           {activeSubject && !trackedCodes.has(activeSubject.code) && <div className="quarter-track-prompt">
             <div><strong>{activeSubject.name}</strong><span>{activeSubject.code} · aún no tiene seguimiento de evaluaciones.</span></div>
-            <button className="primary-action quarter-inline-action" type="button" disabled={!isAdmin && !isLibre && subjectUseBalance === null} onClick={() => requestTrackingConfirmation(activeSubject)}>{!isAdmin && !isLibre && subjectUseBalance === null ? "Cargando saldo…" : "Activar seguimiento"}</button>
+            <button className="primary-action quarter-inline-action" type="button" disabled={!isAdmin && !isLibre && !isCollaborator && subjectUseBalance === null} onClick={() => requestTrackingConfirmation(activeSubject)}>{!isAdmin && !isLibre && !isCollaborator && subjectUseBalance === null ? "Cargando saldo…" : "Activar seguimiento"}</button>
           </div>}
         </>}
       </section>}
@@ -293,6 +294,8 @@ export function QuarterView({ currentUser, entitlements }) {
               ? "Al activar el seguimiento podrás registrar evaluaciones y ver el avance de esta materia. Tu cuenta de administrador no consume usos."
               : trackingConfirmation.isLibre
                 ? "Al activar el seguimiento podrás registrar evaluaciones y ver el avance de esta materia. Tu cuenta Libre tiene usos ilimitados y no se descontará ningún uso."
+                : trackingConfirmation.isCollaborator
+                  ? "Al activar el seguimiento podrás registrar evaluaciones y ver el avance de esta materia. Tu cuenta de colaborador tiene usos ilimitados y no se descontará ningún uso."
                 : `Al confirmar, se descontará 1 uso de seguimiento de materias. Te quedarán ${trackingConfirmation.balance - 1}. Los usos sin gastar se conservan para próximos trimestres.`}</p>
           {trackingError && <p className="quarter-evaluation-error" role="alert">{trackingError}</p>}
           <footer className="quarter-evaluation-modal-footer">

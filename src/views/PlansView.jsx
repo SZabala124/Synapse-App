@@ -64,7 +64,7 @@ export function PlansView({ currentUser, isAdmin = false, pendingPayment = null 
           <h1>Elige tu paquete de Sybits</h1>
         </div>
         <div className="plans-current-card">
-          {isCollaborator ? <><span>Tipo de usuario</span><strong>Colaborador</strong></> : <><span>Tu saldo</span>
+          {isCollaborator ? <><span>Tipo de usuario</span><strong>Colaborador</strong><div className="plans-sybits-total"><img src={sybitsIconUrl} alt="" aria-hidden="true" /><strong>Ilimitados Sybits</strong></div><small>Usos de seguimiento ilimitados</small></> : <><span>Tu saldo</span>
           {isAdmin ? <strong>Admin</strong> : (
             <div className="plans-sybits-total">
               <img src={sybitsIconUrl} alt="" aria-hidden="true" />
@@ -80,7 +80,7 @@ export function PlansView({ currentUser, isAdmin = false, pendingPayment = null 
         <section className="plans-collaborator-notice" aria-live="polite">
           <p className="eyebrow">Acceso incluido</p>
           <h2>Como colaborador, no necesitas comprar Sybits</h2>
-          <p>Puedes consultar los materiales Pro y usar las herramientas sin costo.</p>
+          <p>Tienes Sybits y usos de seguimiento ilimitados, además de acceso a materiales Pro y herramientas.</p>
         </section>
       ) : <section className="plans-grid" aria-label="Planes disponibles">
         {packages.map((plan) => (

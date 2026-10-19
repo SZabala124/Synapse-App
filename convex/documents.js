@@ -799,7 +799,7 @@ async function resolveViewer(ctx, claimedEmail) {
 }
 
 function allowedSubjectCodesForUser(userProfile) {
-  if (userProfile?.userType === "admin") return null;
+  if (userProfile?.userType === "admin" || userProfile?.userType === "collaborator") return null;
   if (!userProfile?.careers?.length) return new Set();
   const subjectSelectionActive = !userProfile.subjectSelectionPeriodEnd || userProfile.subjectSelectionPeriodEnd > Date.now();
   if (subjectSelectionActive && Array.isArray(userProfile.selectedSubjectCodes) && userProfile.selectedSubjectCodes.length > 0) {

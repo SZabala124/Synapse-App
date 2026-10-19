@@ -321,10 +321,10 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
   const isCollaborator = !isAdminForMaterialAccess && currentUserWithSubjectSelection.userType === "collaborator";
   const isLibre = !isAdminForMaterialAccess && currentUserWithSubjectSelection.userType === "libre";
   const canSeeAllCareerSubjects = isAdminForMaterialAccess;
+  const canSeeAllMaterials = isAdminForMaterialAccess || isCollaborator;
   const pendingAdminPaymentCount = useQuery(api.payments.pendingCount, convexEnabled && isAdminForMaterialAccess ? { adminEmail: currentUser.email } : "skip");
   const isBlockedUser = convexEnabled && (subjectSelection?.userType === "blocked" || entitlements?.userType === "blocked");
-  const showSybitsBalance = convexEnabled && !isAdminForMaterialAccess
-    && entitlements?.userType !== "collaborator" && currentUserWithSubjectSelection.userType !== "collaborator";
+  const showSybitsBalance = convexEnabled && !isAdminForMaterialAccess;
 
   const commitRouteChange = useCallback((nextRoute) => {
     if (routeRef.current === nextRoute) return;
@@ -352,7 +352,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
   const hasSavedSubjectSelection = Boolean(
     (currentUserWithSubjectSelection.selectedSubjectCodes ?? []).length > 0,
   );
-  const canLoadMaterialData = !convexEnabled || isAdminForMaterialAccess || hasSavedSubjectSelection;
+  const canLoadMaterialData = !convexEnabled || canSeeAllMaterials || hasSavedSubjectSelection;
 
   useEffect(() => {
     if (!convexEnabled) return undefined;
@@ -488,14 +488,14 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
         isAdmin={isAdminForMaterialAccess}
         pendingPaymentCount={pendingAdminPaymentCount ?? 0}
         showSybitsBalance={showSybitsBalance}
-        sybitsBalance={isLibre ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
+        sybitsBalance={isLibre || isCollaborator ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
       />
       <main id="view-root" className="view-root is-mounted" tabIndex="-1">
         {currentRoute === "landing" && (
           <LandingView
             currentUser={currentUserWithSubjectSelection}
-            sybitsBalance={isLibre ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
-            subjectUseBalance={isLibre ? "Ilimitados" : entitlements?.subjectUseBalance ?? currentUserWithSubjectSelection.subjectUseBalance}
+            sybitsBalance={isLibre || isCollaborator ? "Ilimitados" : entitlements?.sybitsBalance ?? currentUserWithSubjectSelection.sybitsBalance}
+            subjectUseBalance={isLibre || isCollaborator ? "Ilimitados" : entitlements?.subjectUseBalance ?? currentUserWithSubjectSelection.subjectUseBalance}
             selectedSubjectCount={currentUserWithSubjectSelection.selectedSubjectCodes.length}
             isCollaborator={isCollaborator}
             isLibre={isLibre}
@@ -525,7 +525,7 @@ function AuthenticatedApp({ currentUser, convexEnabled, theme, onThemeChange, on
               currentUser={currentUserWithSubjectSelection}
               entitlements={entitlements}
               canLoadMaterials={canLoadMaterialData}
-              canSeeAllCareerSubjects={canSeeAllCareerSubjects}
+              canSeeAllCareerSubjects={canSeeAllMaterials}
               search={materialSearch}
               format={materialFormat}
               level={materialLevel}

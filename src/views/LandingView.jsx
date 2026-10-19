@@ -38,7 +38,7 @@ export function LandingView({
           ) : isCollaborator ? (
             <>
               <strong className="home-balance-title">Colaborador</strong>
-              <p>Tienes acceso a los materiales Pro y las herramientas sin gastar Sybits.</p>
+              <p>Tienes Sybits y usos de seguimiento ilimitados, además de acceso a materiales Pro y herramientas.</p>
             </>
           ) : (
             <>

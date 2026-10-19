@@ -180,7 +180,7 @@ export const trackSubject = mutation({
     if (!planner.selectedCourseCodes.includes(args.courseCode)) throw new Error("La materia debe estar seleccionada para este trimestre.");
     const existing = await getTrackedSubject(ctx, email, term, args.courseCode);
     if (existing) return null;
-    if (!admin && user.userType !== "libre") {
+    if (!admin && user.userType !== "libre" && user.userType !== "collaborator") {
       const initialBalance = user.plan === "excellence" ? 25 : user.plan === "pro" ? 7 : 2;
       const balance = Math.max(0, Math.floor(Number(user.subjectUseBalance ?? initialBalance)));
       if (balance < 1) throw new Error("No te quedan usos de seguimiento de materias. Compra un paquete para añadir más.");

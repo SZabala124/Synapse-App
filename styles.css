@@ -12859,7 +12859,8 @@ html[data-theme="dark"] .quarter-evaluation-grade-tag.is-high { color: #a5d6ad; 
   .quarter-schedule-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
   .quarter-schedule-actions > button { width: 100%; min-height: 44px; min-width: 0; padding-inline: 8px; white-space: normal; }
   .quarter-course-selection > .quarter-section-heading { flex-direction: column; gap: 10px; }
-  .quarter-select-menu { align-self: flex-start; }
+  .quarter-select-menu { align-self: stretch; width: 100%; }
+  .quarter-subject-options { left: 4px; right: auto; width: min(390px, calc(100vw - 76px)); }
   .quarter-subject-chips { gap: 7px; }
   .quarter-subject-chips button { min-width: 0; min-height: 72px; flex: 1 1 calc(50% - 4px); gap: 5px; padding: 8px; }
   .quarter-subject-chip-name { display: -webkit-box; overflow: hidden; font-size: .88rem; line-height: 1.25; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
