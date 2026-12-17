@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { assertAdmin, isAdmin } from "./users";
+import { assertAdmin, isKnownAdmin } from "./users";
 
 export function nextTermDate(timestamp) {
   const date = new Date(timestamp);
@@ -82,7 +82,7 @@ export const resetBatch = internalMutation({
     const page = await ctx.db.query("users").paginate({ cursor: args.cursor, numItems: 100 });
     let processed = term.processed;
     for (const user of page.page) {
-      if (await isAdmin(ctx, user.email ?? "")) continue;
+      if (await isKnownAdmin(ctx, user.email ?? "")) continue;
       await ctx.db.patch(user._id, {
         careerSelectionEditsRemaining: 1,
         careerSelectionPeriodStart: term.startedAt,
