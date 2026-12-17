@@ -32,7 +32,10 @@ export const reset = mutation({
   handler: async (ctx, args) => {
     await assertAdmin(ctx, args.adminEmail);
     const term = await currentTerm(ctx);
-    if (term?.processing) throw new Error("Ya hay un reinicio en curso.");
+    if (term?.processing) {
+      await ctx.scheduler.runAfter(0, internal.academicTerms.resetBatch, { startedAt: term.startedAt, cursor: null });
+      return null;
+    }
     await startTerm(ctx, term);
     return null;
   },
@@ -83,13 +86,13 @@ export const resetBatch = internalMutation({
     let processed = term.processed;
     for (const user of page.page) {
       if (await isKnownAdmin(ctx, user.email ?? "")) continue;
+      const selectionAlreadyReset = user.subjectSelectionPeriodStart === term.startedAt;
       await ctx.db.patch(user._id, {
         careerSelectionEditsRemaining: 1,
         careerSelectionPeriodStart: term.startedAt,
         careerSelectionPeriodEnd: term.resetAt,
         careerSelectionUpdatedAt: Date.now(),
-        selectedSubjectCodes: [],
-        subjectSelectionModalSeen: false,
+        ...(!selectionAlreadyReset ? { selectedSubjectCodes: [], subjectSelectionModalSeen: false } : {}),
         subjectSelectionEditsRemaining: 2,
         subjectSelectionPeriodStart: term.startedAt,
         subjectSelectionPeriodEnd: term.resetAt,
@@ -102,7 +105,7 @@ export const resetBatch = internalMutation({
         toolUsePeriodStart: term.startedAt,
         toolUsePeriodEnd: term.resetAt,
       });
-      processed++;
+      if (!selectionAlreadyReset) processed++;
     }
     await ctx.db.patch(term._id, { processed, processing: !page.isDone });
     if (!page.isDone) await ctx.scheduler.runAfter(0, internal.academicTerms.resetBatch, { startedAt: args.startedAt, cursor: page.continueCursor });

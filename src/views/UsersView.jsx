@@ -75,8 +75,8 @@ export function UsersView({ adminEmail }) {
       </div>
 
       <div className="users-search-row">
-        <button className="primary-action" type="button" disabled={resetBusy || term === undefined || term?.processing} onClick={() => { setResetError(""); setConfirmReset(true); }}>
-          {term?.processing ? "Reiniciando trimestre..." : "Reseteo de Trimestre"}
+        <button className="primary-action" type="button" disabled={resetBusy || term === undefined} onClick={() => { setResetError(""); setConfirmReset(true); }}>
+          {term?.processing ? "Reanudar reinicio" : "Reseteo de Trimestre"}
         </button>
         <span role="status">{term?.processing
           ? `${term.processed} cuentas reiniciadas`
@@ -242,11 +242,13 @@ export function UsersView({ adminEmail }) {
       {confirmReset && createPortal(
         <div className="course-detail-overlay subject-edit-confirm-overlay is-visible" role="dialog" aria-modal="true" aria-labelledby="reset-term-title">
           <section className="course-detail-modal subject-edit-confirm-modal">
-            <header><h2 id="reset-term-title">¿Reiniciar el trimestre?</h2></header>
+            <header><h2 id="reset-term-title">{term?.processing ? "¿Reanudar el reinicio?" : "¿Reiniciar el trimestre?"}</h2></header>
             <div className="course-detail-body">
-              <p>Se quitarán las materias seleccionadas y los materiales Pro desbloqueados de todas las cuentas, excepto las del administrador. Los Sybits no gastados se conservarán.</p>
-              <p>Todas las cuentas Gratis, Pro y Excellence recuperarán su cambio de carreras y conservarán las carreras seleccionadas. Los administradores seguirán sin límite.</p>
-              <p>El próximo reinicio automático será dentro de 3 meses y una semana. Este cambio no se puede deshacer.</p>
+              {term?.processing ? <p>El reinicio quedó incompleto. Se retomará desde las cuentas pendientes y se conservará el trabajo que ya terminó.</p> : <>
+                <p>Se quitarán las materias seleccionadas y los materiales Pro desbloqueados de todas las cuentas, excepto las del administrador. Los Sybits no gastados se conservarán.</p>
+                <p>Todas las cuentas Gratis, Pro y Excellence recuperarán su cambio de carreras y conservarán las carreras seleccionadas. Los administradores seguirán sin límite.</p>
+                <p>El próximo reinicio automático será dentro de 3 meses y una semana. Este cambio no se puede deshacer.</p>
+              </>}
               {resetError && <p className="auth-error" role="alert">{resetError}</p>}
               <div className="profile-actions">
                 <button className="quiet-button" type="button" disabled={resetBusy} autoFocus onClick={() => setConfirmReset(false)}>Cancelar</button>
@@ -256,7 +258,7 @@ export function UsersView({ adminEmail }) {
                   try { await resetTerm({ adminEmail }); setConfirmReset(false); }
                   catch (error) { setResetError(error.message ?? "No se pudo reiniciar el trimestre."); }
                   finally { setResetBusy(false); }
-                }}>{resetBusy ? "Iniciando..." : "Sí, reiniciar trimestre"}</button>
+                }}>{resetBusy ? "Iniciando..." : term?.processing ? "Sí, reanudar" : "Sí, reiniciar trimestre"}</button>
               </div>
             </div>
           </section>

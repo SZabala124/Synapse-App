@@ -354,7 +354,9 @@ export async function saveUserSubjectSelection(ctx, args) {
     const userType = resolveUserType(existing, email);
     const plan = await resolveActivePlan(ctx, existing, email);
     const term = await ctx.db.query("academicTerms").withIndex("by_key", (q) => q.eq("key", "free")).unique();
-    if (term?.processing) throw new Error("Se está reiniciando el trimestre. Intenta guardar en unos segundos.");
+    if (term?.processing) {
+      await ctx.scheduler.runAfter(0, internal.academicTerms.resetBatch, { startedAt: term.startedAt, cursor: null });
+    }
     if (userType === USER_TYPES.admin) {
       return formatSubjectSelectionMutationResult(existing, email, plan);
     }
@@ -373,7 +375,7 @@ export async function saveUserSubjectSelection(ctx, args) {
 
     const now = Date.now();
     const periodEnd = existing?.subjectSelectionPeriodEnd ?? 0;
-    const periodExpired = !periodEnd || periodEnd <= now;
+    const periodExpired = Boolean(term?.processing) || !periodEnd || periodEnd <= now;
     const previousModalSeen = periodExpired ? false : Boolean(existing?.subjectSelectionModalSeen);
     const previousSelection = periodExpired
       ? []
@@ -397,7 +399,7 @@ export async function saveUserSubjectSelection(ctx, args) {
       email,
       selectedSubjectCodes: subjectCodes,
       subjectSelectionModalSeen: true,
-      subjectSelectionPeriodStart: periodExpired ? now : existing?.subjectSelectionPeriodStart ?? now,
+      subjectSelectionPeriodStart: term?.processing ? term.startedAt : periodExpired ? now : existing?.subjectSelectionPeriodStart ?? now,
       subjectSelectionPeriodEnd: term && term.resetAt > now ? term.resetAt : periodExpired ? now + SUBJECT_SELECTION_PERIOD_MS : existing?.subjectSelectionPeriodEnd,
       subjectSelectionEditsRemaining: nextEditsRemaining,
       subjectSelectionUpdatedAt: now,
